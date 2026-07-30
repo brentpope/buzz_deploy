@@ -39,7 +39,7 @@ jobs:
       - name: Setup Docker Buildx / Compose
         uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
 
-      - name: Run Integration Tests (Fresh Local, Upgrade & Recovery)
+      - name: Run Integration Tests (Fresh Local, Exposure, Restore, & Upgrade)
         run: ./tests/run-integration.sh
 
   integration-arm64-emulation:
@@ -53,5 +53,8 @@ jobs:
       - name: Set up QEMU for arm64
         uses: docker/setup-qemu-action@49ed15265eed7fe2112b44e06a70d23037f818cf # v3.2.0
 
-      - name: Verify arm64 multi-platform lock digests
-        run: ./tests/contracts/lock_test.sh
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
+
+      - name: Verify arm64 multi-platform execution under QEMU
+        run: ./tests/integration/arm64_emulation_test.sh
