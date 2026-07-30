@@ -1,0 +1,38 @@
+name: Scheduled Upstream Drift Watch
+
+on:
+  schedule:
+    - cron: '0 0 * * 0' # Weekly on Sunday midnight
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-drift:
+    name: Check Upstream Bundle Drift
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Fetch Latest Upstream Main Commit
+        id: upstream
+        run: |
+          LATEST_SHA="$(git ls-remote https://github.com/block/buzz.git refs/heads/main | awk '{print $1}')"
+          echo "latest_sha=${LATEST_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Compare with Pinned Lock
+        run: |
+          LATEST_SHA="${{ steps.upstream.outputs.latest_sha }}"
+          LOCKED_SHA="$(python3 -c 'import json; print(json.load(open("deploy/upstream.lock.json"))["upstream"]["commit"])')"
+
+          echo "## Upstream Drift Summary" >> $GITHUB_STEP_SUMMARY
+          echo "- **Pinned Lock Commit:** \`${LOCKED_SHA}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Latest Upstream Main Commit:** \`${LATEST_SHA}\`" >> $GITHUB_STEP_SUMMARY
+
+          if [ "${LATEST_SHA}" = "${LOCKED_SHA}" ]; then
+            echo "Status: No drift detected. Upstream is aligned with pinned lock." >> $GITHUB_STEP_SUMMARY
+          else
+            echo "Status: Upstream drift detected! A maintainer should review changes and run \`./scripts/refresh-upstream.sh --ref ${LATEST_SHA}\`." >> $GITHUB_STEP_SUMMARY
+          fi
