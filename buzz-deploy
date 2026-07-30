@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# buzz-deploy - Main CLI dispatcher for Block Buzz deployment wrapper
+
+set -euo pipefail
+
+VERSION="1.0.0"
+
+# Determine repository root
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export REPO_ROOT="${SCRIPT_DIR}"
+
+source "${REPO_ROOT}/lib/buzz-deploy/common.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/env.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/init.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/doctor.sh"
+
+show_usage() {
+  cat <<EOF
+buzz-deploy v${VERSION} - Block Buzz single-host deployment wrapper
+
+Usage:
+  ./buzz-deploy <command> [options]
+
+Commands:
+  init          Initialize deployment configuration and secrets interactively or non-interactively
+  reconfigure   Update configuration parameters while preserving existing secrets
+  doctor        Run preflight checks (--static or --docker)
+  version       Display wrapper version
+
+Options:
+  -h, --help    Show this help message and exit
+
+Exit Status Codes:
+  0  Success
+  1  Operational failure
+  2  Usage or validation error
+  3  Missing prerequisite (e.g. Docker missing)
+  4  Unsafe state or refused action
+EOF
+}
+
+show_version() {
+  echo "buzz-deploy v${VERSION}"
+}
+
+main() {
+  if [[ $# -eq 0 ]]; then
+    show_usage
+    exit 2
+  fi
+
+  local cmd="$1"
+  shift
+
+  case "${cmd}" in
+    -h|--help|help)
+      show_usage
+      exit 0
+      ;;
+    version|--version|-v)
+      show_version
+      exit 0
+      ;;
+    init)
+      run_init "$@"
+      ;;
+    reconfigure)
+      run_init --reconfigure "$@"
+      ;;
+    doctor)
+      run_doctor "$@"
+      ;;
+    *)
+      log_err "Unknown command: ${cmd}"
+      show_usage
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"
