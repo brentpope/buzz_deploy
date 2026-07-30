@@ -17,6 +17,7 @@ source "${REPO_ROOT}/lib/buzz-deploy/compose.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/lifecycle.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/members.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/backup.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/restore.sh"
 
 show_usage() {
   cat <<EOF
@@ -36,6 +37,7 @@ Commands:
   logs          Show container logs [relay|postgres|redis|minio|caddy] [--tail N]
   members       Manage relay membership (add|remove|list)
   backup        Create or verify backups (create --output /path | verify /path)
+  restore       Restore deployment from backup archive (--confirm-project buzz-prod)
   version       Display wrapper version
 
 Options:
@@ -101,6 +103,9 @@ main() {
       ;;
     backup)
       run_backup "$@"
+      ;;
+    restore)
+      run_restore "$@"
       ;;
     *)
       log_err "Unknown command: ${cmd}"
