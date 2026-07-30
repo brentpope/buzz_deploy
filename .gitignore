@@ -1,6 +1,7 @@
 # Configuration and runtime state
 deploy/compose/.env
 .buzz-deploy/
+.hermes/
 
 # Backups and temporary artifacts
 *.tar.gz
