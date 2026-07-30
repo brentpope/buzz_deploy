@@ -13,6 +13,8 @@ source "${REPO_ROOT}/lib/buzz-deploy/common.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/env.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/init.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/doctor.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/compose.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/lifecycle.sh"
 
 show_usage() {
   cat <<EOF
@@ -25,6 +27,11 @@ Commands:
   init          Initialize deployment configuration and secrets interactively or non-interactively
   reconfigure   Update configuration parameters while preserving existing secrets
   doctor        Run preflight checks (--static or --docker)
+  up            Start the stack in background and wait for health
+  down          Stop the stack (preserves volumes)
+  restart       Restart stack services
+  status        Display container status
+  logs          Show container logs [relay|postgres|redis|minio|caddy] [--tail N]
   version       Display wrapper version
 
 Options:
@@ -69,6 +76,21 @@ main() {
       ;;
     doctor)
       run_doctor "$@"
+      ;;
+    up)
+      run_up "$@"
+      ;;
+    down)
+      run_down "$@"
+      ;;
+    restart)
+      run_restart "$@"
+      ;;
+    status)
+      run_status "$@"
+      ;;
+    logs)
+      run_logs "$@"
       ;;
     *)
       log_err "Unknown command: ${cmd}"
