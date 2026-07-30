@@ -40,11 +40,11 @@ run_upgrade_plan() {
     die 4 "No active deployment lock found (.buzz-deploy/active-lock.json). Deployment must be initialized and started first with './buzz-deploy up'."
   fi
 
-  python3 -c '
+  python3 - "${repo_lock}" "${active_lock}" << 'EOF'
 import json, sys
 
-repo_path = "'"${repo_lock}"'"
-active_path = "'"${active_lock}"'"
+repo_path = sys.argv[1]
+active_path = sys.argv[2]
 
 with open(repo_path) as f:
     target = json.load(f)
@@ -61,11 +61,11 @@ a_image = active.get("images", {}).get("relay", {}).get("runtime")
 print(f"Active commit: {a_commit}")
 print(f"Target commit: {t_commit}")
 
-if t_commit == a_commit and t_image == a_image:
+if target == active:
     print("Plan status: Deployment is already up-to-date with current repository lock.")
 else:
     print(f"Plan status: Upgrade available! Commit {a_commit} -> {t_commit}")
-'
+EOF
 }
 
 run_upgrade_apply() {
@@ -106,27 +106,40 @@ run_upgrade_apply() {
     die 4 "No active deployment lock found (.buzz-deploy/active-lock.json). Active deployment provenance is required before applying upgrades."
   fi
 
-  # Validate upgrade path target
+  # Validate upgrade path target & transition requirement
   local up_valid=0
-  python3 -c '
+  python3 - "${repo_lock}" "${active_lock}" << 'EOF' || up_valid=$?
 import json, sys
 
-with open("'"${repo_lock}"'") as f:
-    target = json.load(f)
-with open("'"${active_lock}"'") as f:
-    active = json.load(f)
+repo_path = sys.argv[1]
+active_path = sys.argv[2]
+
+try:
+    with open(repo_path) as f:
+        target = json.load(f)
+    with open(active_path) as f:
+        active = json.load(f)
+except Exception:
+    sys.exit(1)
 
 t_commit = target.get("upstream", {}).get("commit")
 a_commit = active.get("upstream", {}).get("commit")
-t_image = target.get("images", {}).get("relay", {}).get("runtime")
-a_image = active.get("images", {}).get("relay", {}).get("runtime")
 
 if not t_commit or not a_commit:
     sys.exit(1)
-' || up_valid=$?
 
-  if [[ ${up_valid} -ne 0 ]]; then
+if target == active:
+    sys.exit(2)
+
+sys.exit(0)
+EOF
+
+  if [[ ${up_valid} -eq 1 ]]; then
     die 4 "Invalid active or target deployment lock structure."
+  elif [[ ${up_valid} -eq 2 ]]; then
+    log_info "Deployment is already up-to-date with current repository lock."
+    release_op_lock
+    return 0
   fi
 
   # Step 1: Mandatory pre-upgrade backup AND verification under re-entrant lock

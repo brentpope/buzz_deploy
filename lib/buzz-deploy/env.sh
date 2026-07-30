@@ -169,6 +169,16 @@ validate_env_map() {
 
   # Mode specific validations
   if [[ "${mode}" == "public-tls" ]]; then
+    local state_file="${STATE_DIR:-${REPO_ROOT}/.buzz-deploy}/state.env"
+    if [[ ! -f "${state_file}" ]]; then
+      die 4 "Public TLS exposure mode requires accepted public exposure consent recorded in protected state file (${state_file})."
+    fi
+    local pub_accepted=""
+    pub_accepted="$(grep "^PUBLIC_EXPOSURE_ACCEPTED=" "${state_file}" 2>/dev/null | cut -d'=' -f2 || true)"
+    if [[ "${pub_accepted}" != "true" ]]; then
+      die 4 "Public TLS exposure mode requires PUBLIC_EXPOSURE_ACCEPTED=true in protected state file (${state_file})."
+    fi
+
     local domain="${PARSED_ENV[BUZZ_DOMAIN]:-}"
     if [[ -z "${domain}" ]]; then
       die 2 "BUZZ_DOMAIN is required for public-tls exposure mode"
