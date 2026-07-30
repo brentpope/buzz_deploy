@@ -143,6 +143,14 @@ validate_env_map() {
     fi
   done
 
+  # Validate closed-relay enforcement
+  if [[ "${PARSED_ENV[BUZZ_REQUIRE_AUTH_TOKEN]:-}" != "true" ]]; then
+    die 2 "BUZZ_REQUIRE_AUTH_TOKEN must be strictly 'true' for fail-closed security"
+  fi
+  if [[ "${PARSED_ENV[BUZZ_REQUIRE_RELAY_MEMBERSHIP]:-}" != "true" ]]; then
+    die 2 "BUZZ_REQUIRE_RELAY_MEMBERSHIP must be strictly 'true' for fail-closed security"
+  fi
+
   # Validate image digest pinning
   local img="${PARSED_ENV[BUZZ_IMAGE]}"
   if [[ "${img}" != *"@sha256:"* ]]; then
@@ -185,6 +193,58 @@ validate_env_map() {
   if [[ -n "${media_url}" ]]; then
     if ! [[ "${media_url}" =~ ^https?:// ]]; then
       die 2 "BUZZ_MEDIA_BASE_URL must begin with http:// or https://, got '${media_url}'"
+    fi
+  fi
+
+  # Validate mode-derived fields match mode, domain, and ports exactly
+  if [[ "${mode}" == "local" ]]; then
+    local port="${PARSED_ENV[BUZZ_HTTP_PORT]:-3000}"
+    local exp_domain="127.0.0.1"
+    local exp_relay="ws://127.0.0.1:${port}"
+    local exp_media="http://127.0.0.1:${port}/media"
+    local exp_cors="http://127.0.0.1:${port},http://localhost:${port}"
+
+    if [[ "${PARSED_ENV[BUZZ_DOMAIN]:-}" != "${exp_domain}" ]]; then
+      die 2 "BUZZ_DOMAIN in local mode must be '${exp_domain}', got '${PARSED_ENV[BUZZ_DOMAIN]:-}'"
+    fi
+    if [[ "${PARSED_ENV[RELAY_URL]:-}" != "${exp_relay}" ]]; then
+      die 2 "RELAY_URL in local mode must be '${exp_relay}', got '${PARSED_ENV[RELAY_URL]:-}'"
+    fi
+    if [[ "${PARSED_ENV[BUZZ_MEDIA_BASE_URL]:-}" != "${exp_media}" ]]; then
+      die 2 "BUZZ_MEDIA_BASE_URL in local mode must be '${exp_media}', got '${PARSED_ENV[BUZZ_MEDIA_BASE_URL]:-}'"
+    fi
+    if [[ "${PARSED_ENV[BUZZ_MEDIA_SERVER_DOMAIN]:-}" != "${exp_domain}" ]]; then
+      die 2 "BUZZ_MEDIA_SERVER_DOMAIN in local mode must be '${exp_domain}', got '${PARSED_ENV[BUZZ_MEDIA_SERVER_DOMAIN]:-}'"
+    fi
+    if [[ "${PARSED_ENV[BUZZ_CORS_ORIGINS]:-}" != "${exp_cors}" ]]; then
+      die 2 "BUZZ_CORS_ORIGINS in local mode must be '${exp_cors}', got '${PARSED_ENV[BUZZ_CORS_ORIGINS]:-}'"
+    fi
+  else
+    local domain="${PARSED_ENV[BUZZ_DOMAIN]:-}"
+    local https_port="${PARSED_ENV[CADDY_HTTPS_PORT]:-443}"
+    local exp_relay exp_media exp_cors
+
+    if [[ "${https_port}" == "443" ]]; then
+      exp_relay="wss://${domain}"
+      exp_media="https://${domain}/media"
+      exp_cors="https://${domain}"
+    else
+      exp_relay="wss://${domain}:${https_port}"
+      exp_media="https://${domain}:${https_port}/media"
+      exp_cors="https://${domain}:${https_port}"
+    fi
+
+    if [[ "${PARSED_ENV[RELAY_URL]:-}" != "${exp_relay}" ]]; then
+      die 2 "RELAY_URL in public-tls mode must be '${exp_relay}', got '${PARSED_ENV[RELAY_URL]:-}'"
+    fi
+    if [[ "${PARSED_ENV[BUZZ_MEDIA_BASE_URL]:-}" != "${exp_media}" ]]; then
+      die 2 "BUZZ_MEDIA_BASE_URL in public-tls mode must be '${exp_media}', got '${PARSED_ENV[BUZZ_MEDIA_BASE_URL]:-}'"
+    fi
+    if [[ "${PARSED_ENV[BUZZ_MEDIA_SERVER_DOMAIN]:-}" != "${domain}" ]]; then
+      die 2 "BUZZ_MEDIA_SERVER_DOMAIN in public-tls mode must be '${domain}', got '${PARSED_ENV[BUZZ_MEDIA_SERVER_DOMAIN]:-}'"
+    fi
+    if [[ "${PARSED_ENV[BUZZ_CORS_ORIGINS]:-}" != "${exp_cors}" ]]; then
+      die 2 "BUZZ_CORS_ORIGINS in public-tls mode must be '${exp_cors}', got '${PARSED_ENV[BUZZ_CORS_ORIGINS]:-}'"
     fi
   fi
 

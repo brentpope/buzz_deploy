@@ -161,7 +161,7 @@ run_init() {
     if ! [[ "${domain}" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
       die 2 "Invalid domain '${domain}': must be a valid FQDN"
     fi
-    if [[ ${accept_public_exposure} -eq 0 && ${reconfigure} -eq 0 ]]; then
+    if [[ ${accept_public_exposure} -eq 0 ]]; then
       die 4 "Public TLS mode requires --accept-public-exposure confirmation"
     fi
   fi
@@ -252,9 +252,13 @@ EOF
 )
 
   # Build state metadata
+  local public_accepted="false"
+  [[ "${mode}" == "public-tls" ]] && public_accepted="true"
+
   local state_content
   state_content=$(cat <<EOF
 EXPOSURE_MODE=${mode}
+PUBLIC_EXPOSURE_ACCEPTED=${public_accepted}
 INITIALIZED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 SCHEMA_VERSION=1
 EOF
