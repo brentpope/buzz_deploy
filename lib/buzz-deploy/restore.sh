@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/buzz-deploy/restore.sh - Guarded full restore workflow with strict archive member validation
+# lib/buzz-deploy/restore.sh - Guarded full restore workflow with preflight archive & store validation
 
 set -euo pipefail
 
@@ -33,6 +33,10 @@ run_restore() {
     die 2 "Backup archive not found: ${archive_path}"
   fi
 
+  if [[ -L "${archive_path}" ]]; then
+    die 4 "Backup archive must not be a symlink: ${archive_path}"
+  fi
+
   # Require exact project name confirmation
   local expected_project="${PROJECT_NAME:-buzz-prod}"
   if [[ "${confirm_project}" != "${expected_project}" ]]; then
@@ -50,13 +54,21 @@ run_restore() {
   acquire_op_lock
   verify_provenance_and_locks
 
-  log_info "Preflight verification of restore archive ${archive_path}..."
+  log_info "Executing complete preflight verification of restore archive ${archive_path}..."
+
+  # Structural preflight check before unpacking archive
+  local struct_code=0
+  validate_archive_structure_python "${archive_path}" || struct_code=$?
+  if [[ ${struct_code} -ne 0 ]]; then
+    die 4 "Unsafe restore archive structure (code ${struct_code}): header/symlink/traversal/duplicate rejected"
+  fi
 
   ensure_state_dir
   local restore_timestamp
-  restore_timestamp="$(date +%s)"
+  restore_timestamp="$(date +%s%N)"
   RESTORE_TMPDIR="${STATE_DIR}/tmp/restore-stage-${restore_timestamp}"
   mkdir -p "${RESTORE_TMPDIR}"
+  chmod 0700 "${RESTORE_TMPDIR}"
 
   cleanup_restore_stage() {
     if [[ -n "${RESTORE_TMPDIR:-}" && -d "${RESTORE_TMPDIR}" ]]; then
@@ -64,32 +76,6 @@ run_restore() {
     fi
   }
   trap cleanup_restore_stage EXIT
-
-  # Whitelist member check before extraction
-  local members
-  members="$(tar -tzf "${archive_path}")"
-  local line
-  while IFS= read -r line; do
-    [[ -z "${line}" ]] && continue
-    # Normalize path
-    local clean_line="${line#./}"
-    clean_line="${clean_line%/}"
-    [[ -z "${clean_line}" ]] && continue
-
-    # Traversal check
-    if [[ "${line}" == *".."* || "${line}" == /* ]]; then
-      die 4 "Corrupt/malicious backup archive: path traversal detected '${line}'"
-    fi
-
-    # Whitelist pattern check: .env, manifest.json, SHA256SUMS, data/*
-    case "${clean_line}" in
-      .env|manifest.json|SHA256SUMS|data|data/*)
-        ;;
-      *)
-        die 4 "Untrusted backup archive member rejected: '${clean_line}'. Archives cannot supply executable scripts or Compose files."
-        ;;
-    esac
-  done <<< "${members}"
 
   tar -xzf "${archive_path}" -C "${RESTORE_TMPDIR}"
 
@@ -101,28 +87,123 @@ run_restore() {
     die 4 "Restore preflight failed: missing SHA256SUMS in archive"
   fi
 
-  # Verify checksums before any state mutation
+  # 1. Verify checksums before any state mutation
   (
     cd "${RESTORE_TMPDIR}"
     sha256sum -c SHA256SUMS >/dev/null
   )
 
-  # Check data stores presence
+  # 2. Parse and validate manifest.json
+  local mf_valid=0
+  python3 -c '
+import json, sys
+
+mf_path = "'"${RESTORE_TMPDIR}/manifest.json"'"
+expected_proj = "'"${expected_project}"'"
+
+with open(mf_path) as f:
+    mf = json.load(f)
+
+if mf.get("format_version") != 1:
+    sys.exit(1)
+
+if mf.get("project_name") != expected_proj:
+    sys.exit(2)
+
+comps = mf.get("components", {})
+required = ["postgres", "redis", "minio", "git"]
+for r in required:
+    if not comps.get(r):
+        sys.exit(3)
+
+if mf.get("exposure_mode") == "public-tls":
+    if not comps.get("caddy_data") or not comps.get("caddy_config"):
+        sys.exit(4)
+' || mf_valid=$?
+
+  if [[ ${mf_valid} -eq 1 ]]; then
+    die 4 "Restore preflight failed: manifest format_version unsupported"
+  elif [[ ${mf_valid} -eq 2 ]]; then
+    die 4 "Restore preflight failed: manifest project_name mismatch"
+  elif [[ ${mf_valid} -eq 3 ]]; then
+    die 4 "Restore preflight failed: manifest missing required data store components"
+  elif [[ ${mf_valid} -eq 4 ]]; then
+    die 4 "Restore preflight failed: public-tls manifest missing required Caddy data/config components"
+  fi
+
+  # 3. Check data store files presence and non-zero size
   if [[ ! -s "${RESTORE_TMPDIR}/data/postgres.dump" ]]; then
     die 4 "Restore preflight failed: missing or empty data/postgres.dump"
   fi
   if [[ ! -s "${RESTORE_TMPDIR}/data/redis.rdb" ]]; then
     die 4 "Restore preflight failed: missing or empty data/redis.rdb"
   fi
+  if [[ ! -s "${RESTORE_TMPDIR}/data/minio.tar.gz" ]]; then
+    die 4 "Restore preflight failed: missing or empty data/minio.tar.gz"
+  fi
+  if [[ ! -s "${RESTORE_TMPDIR}/data/git.tar.gz" ]]; then
+    die 4 "Restore preflight failed: missing or empty data/git.tar.gz"
+  fi
 
-  # Stop running stack
+  # 4. Check Postgres dump header magic (PGDMP)
+  local pg_hdr
+  pg_hdr="$(head -c 5 "${RESTORE_TMPDIR}/data/postgres.dump" 2>/dev/null || echo "")"
+  if [[ "${pg_hdr}" != "PGDMP" ]]; then
+    die 4 "Restore preflight failed: postgres.dump does not have valid Postgres custom dump header"
+  fi
+
+  # 5. Check Redis RDB header magic (REDIS)
+  local r_hdr
+  r_hdr="$(head -c 5 "${RESTORE_TMPDIR}/data/redis.rdb" 2>/dev/null || echo "")"
+  if [[ "${r_hdr}" != "REDIS" ]]; then
+    die 4 "Restore preflight failed: redis.rdb does not have valid Redis RDB header"
+  fi
+
+  # 6. Validate nested inner archives
+  validate_nested_archive_python "${RESTORE_TMPDIR}/data/minio.tar.gz" || die 4 "Restore preflight failed: invalid minio.tar.gz"
+  validate_nested_archive_python "${RESTORE_TMPDIR}/data/git.tar.gz" || die 4 "Restore preflight failed: invalid git.tar.gz"
+
+  if [[ -f "${RESTORE_TMPDIR}/data/caddy_data.tar.gz" ]]; then
+    validate_nested_archive_python "${RESTORE_TMPDIR}/data/caddy_data.tar.gz" || die 4 "Restore preflight failed: invalid caddy_data.tar.gz"
+  fi
+  if [[ -f "${RESTORE_TMPDIR}/data/caddy_config.tar.gz" ]]; then
+    validate_nested_archive_python "${RESTORE_TMPDIR}/data/caddy_config.tar.gz" || die 4 "Restore preflight failed: invalid caddy_config.tar.gz"
+  fi
+
+  # 7. Validate staged .env file BEFORE stopping anything
+  if [[ ! -f "${RESTORE_TMPDIR}/.env" ]]; then
+    die 4 "Restore preflight failed: missing .env file in backup archive"
+  fi
+
+  # Validate .env in temporary stage before moving to production
+  parse_env_file "${RESTORE_TMPDIR}/.env"
+  validate_env_map
+  local restore_mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
+
+  log_info "Preflight validation passed completely. Stopping current running containers..."
+
+  # Stop running stack cleanly; fail closed if compose down fails
   local env_file="${REPO_ROOT}/deploy/compose/.env"
   if [[ -f "${env_file}" ]]; then
     parse_env_file "${env_file}"
     local current_mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
-    log_info "Stopping current running containers prior to restore..."
     build_compose_args "${current_mode}"
-    docker compose "${COMPOSE_CMD_ARGS[@]}" down 2>/dev/null || true
+    if ! run_docker_compose down; then
+      die 5 "Failed to stop running container stack prior to restore."
+    fi
+  fi
+
+  # Clean volume data before importing to prevent data overlay / stale AOF mixing
+  log_info "Clearing existing data store volumes to ensure exact restoration..."
+  build_compose_args "${restore_mode}"
+
+  run_docker_compose run --rm --entrypoint "" postgres sh -c 'rm -rf /var/lib/postgresql/data/pgdata/* /var/lib/postgresql/data/pgdata/.* 2>/dev/null || true'
+  run_docker_compose run --rm --entrypoint "" redis sh -c 'rm -rf /data/* /data/.* 2>/dev/null || true'
+  run_docker_compose run --rm --entrypoint "" minio sh -c 'rm -rf /data/* /data/.* 2>/dev/null || true'
+  run_docker_compose run --rm --entrypoint "" relay sh -c 'rm -rf /data/git/* /data/git/.* 2>/dev/null || true'
+
+  if [[ "${restore_mode}" == "public-tls" ]]; then
+    run_docker_compose run --rm --entrypoint "" caddy sh -c 'rm -rf /data/* /data/.* /config/* /config/.* 2>/dev/null || true'
   fi
 
   # 1. Restore configuration file .env
@@ -132,20 +213,20 @@ run_restore() {
 
   parse_env_file "${env_file}"
   validate_env_map
-  local mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
-  build_compose_args "${mode}"
+  build_compose_args "${restore_mode}"
 
-  # 2. Start data store containers for restoration
+  # 2. Start database and storage containers
   log_info "Starting database and storage services..."
-  docker compose "${COMPOSE_CMD_ARGS[@]}" up -d postgres redis minio
+  if ! run_docker_compose up -d postgres redis minio; then
+    die 5 "Failed to start database and storage containers for restore."
+  fi
 
-  # 3. Restore Postgres data
+  # 3. Restore Postgres data into clean database
   log_info "Restoring Postgres database..."
   local pg_user="${PARSED_ENV[POSTGRES_USER]:-buzz}"
   local pg_db="${PARSED_ENV[POSTGRES_DB]:-buzz}"
-  # Wait for postgres readiness
   local tries=0
-  until docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T postgres pg_isready -U "${pg_user}" -d "${pg_db}" >/dev/null 2>&1; do
+  until run_docker_compose exec -T postgres pg_isready -U "${pg_user}" -d "${pg_db}" >/dev/null 2>&1; do
     tries=$((tries + 1))
     if [[ ${tries} -gt 30 ]]; then
       die 5 "Postgres failed to become ready during restore"
@@ -153,38 +234,55 @@ run_restore() {
     sleep 1
   done
 
-  docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T postgres pg_restore -U "${pg_user}" -d "${pg_db}" --clean --if-exists < "${RESTORE_TMPDIR}/data/postgres.dump" 2>/dev/null || \
-    docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T postgres pg_restore -U "${pg_user}" -d "${pg_db}" < "${RESTORE_TMPDIR}/data/postgres.dump"
+  if ! run_docker_compose exec -T postgres pg_restore -U "${pg_user}" -d "${pg_db}" < "${RESTORE_TMPDIR}/data/postgres.dump"; then
+    die 5 "Postgres data restoration failed"
+  fi
 
-  # 4. Restore Redis data
+  # 4. Restore Redis data into clean volume
   log_info "Restoring Redis dataset..."
-  docker compose "${COMPOSE_CMD_ARGS[@]}" stop redis
-  docker compose "${COMPOSE_CMD_ARGS[@]}" cp "${RESTORE_TMPDIR}/data/redis.rdb" redis:/data/dump.rdb
-  docker compose "${COMPOSE_CMD_ARGS[@]}" start redis
+  if ! run_docker_compose stop redis; then
+    die 5 "Failed to stop redis container for dump restore"
+  fi
 
-  # 5. Restore MinIO data
+  if ! run_docker_compose run --rm --entrypoint "" -v "${RESTORE_TMPDIR}/data/redis.rdb:/tmp/dump.rdb:ro" redis sh -c 'cp /tmp/dump.rdb /data/dump.rdb'; then
+    die 5 "Failed to copy dump.rdb into redis volume"
+  fi
+
+  if ! run_docker_compose start redis; then
+    die 5 "Failed to start redis container after dump restore"
+  fi
+
+  # 5. Restore MinIO media objects into clean volume
   log_info "Restoring MinIO media objects..."
-  if [[ -s "${RESTORE_TMPDIR}/data/minio.tar.gz" ]]; then
-    docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T minio tar -xzf - -C /data < "${RESTORE_TMPDIR}/data/minio.tar.gz"
+  if ! run_docker_compose run --rm --entrypoint "" -v "${RESTORE_TMPDIR}/data/minio.tar.gz:/tmp/minio.tar.gz:ro" minio tar -xzf /tmp/minio.tar.gz -C /data; then
+    die 5 "Failed to restore MinIO media data"
   fi
 
-  # 6. Restore Git repository data
+  # 6. Restore Git repository data into clean volume (before starting relay)
   log_info "Restoring Git repositories..."
-  docker compose "${COMPOSE_CMD_ARGS[@]}" up -d relay
-  if [[ -s "${RESTORE_TMPDIR}/data/git.tar.gz" ]]; then
-    docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T relay tar -xzf - -C /data/git < "${RESTORE_TMPDIR}/data/git.tar.gz"
+  if ! run_docker_compose run --rm --entrypoint "" -v "${RESTORE_TMPDIR}/data/git.tar.gz:/tmp/git.tar.gz:ro" relay tar -xzf /tmp/git.tar.gz -C /data/git; then
+    die 5 "Failed to restore Git repository data"
   fi
 
-  # 7. Restore Caddy state if applicable
-  if [[ "${mode}" == "public-tls" && -s "${RESTORE_TMPDIR}/data/caddy.tar.gz" ]]; then
-    log_info "Restoring Caddy TLS certificate state..."
-    docker compose "${COMPOSE_CMD_ARGS[@]}" up -d caddy
-    docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T caddy tar -xzf - -C /data < "${RESTORE_TMPDIR}/data/caddy.tar.gz"
+  # 7. Restore Caddy TLS & config state if public-tls
+  if [[ "${restore_mode}" == "public-tls" ]]; then
+    if [[ -f "${RESTORE_TMPDIR}/data/caddy_data.tar.gz" ]]; then
+      log_info "Restoring Caddy TLS certificate state..."
+      if ! run_docker_compose run --rm --entrypoint "" -v "${RESTORE_TMPDIR}/data/caddy_data.tar.gz:/tmp/caddy_data.tar.gz:ro" caddy tar -xzf /tmp/caddy_data.tar.gz -C /data; then
+        die 5 "Failed to restore Caddy data volume"
+      fi
+    fi
+    if [[ -f "${RESTORE_TMPDIR}/data/caddy_config.tar.gz" ]]; then
+      log_info "Restoring Caddy configuration state..."
+      if ! run_docker_compose run --rm --entrypoint "" -v "${RESTORE_TMPDIR}/data/caddy_config.tar.gz:/tmp/caddy_config.tar.gz:ro" caddy tar -xzf /tmp/caddy_config.tar.gz -C /config; then
+        die 5 "Failed to restore Caddy config volume"
+      fi
+    fi
   fi
 
-  # 8. Start full stack and run readiness validation
+  # 8. Start full application stack (including relay and caddy) and validate container readiness
   log_info "Starting full application stack..."
-  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" up -d --wait; then
+  if ! run_docker_compose up -d --wait; then
     die 5 "Restored stack failed container readiness checks."
   fi
 

@@ -49,7 +49,7 @@ if [[ "${1:-}" == "compose" ]]; then
     exit 0
   fi
   if [[ "${args}" == *"exec -T postgres pg_dump"* ]]; then
-    echo "FAKE_POSTGRES_DUMP_DATA"
+    printf "PGDMP_DUMMY_HEADER_CONTENT_DATA\n"
     exit 0
   fi
   if [[ "${args}" == *"exec -T postgres pg_isready"* ]]; then
@@ -59,21 +59,24 @@ if [[ "${1:-}" == "compose" ]]; then
     cat >/dev/null || true
     exit 0
   fi
-  if [[ "${args}" == *"exec -T -e REDISCLI_AUTH="* || "${args}" == *"exec -T redis redis-cli"* ]]; then
+  if [[ "${args}" == *"exec -T redis sh -c"* || "${args}" == *"exec -T redis redis-cli"* ]]; then
     exit 0
   fi
   if [[ "${args}" == *"exec -T redis cat /data/dump.rdb"* ]]; then
-    echo "REDIS_DUMMY_RDB_DATA"
+    printf "REDIS_DUMMY_HEADER_CONTENT_DATA\n"
     exit 0
   fi
-  if [[ "${args}" == *"tar -xzf"* ]]; then
-    cat >/dev/null || true
+
+  if [[ "${args}" == *"run --rm"* || "${args}" == *"exec -T minio tar"* || "${args}" == *"exec -T relay tar"* || "${args}" == *"exec -T caddy tar"* ]]; then
+    if [[ "${args}" == *"tar -czf"* ]]; then
+      d="$(mktemp -d)"
+      echo "dummy" > "${d}/data.txt"
+      tar -czf - -C "${d}" .
+      rm -rf "${d}"
+    fi
     exit 0
   fi
-  if [[ "${args}" == *"exec -T minio tar"* || "${args}" == *"exec -T relay tar"* || "${args}" == *"exec -T caddy tar"* ]]; then
-    tar -czf - -C "${TEST_TMPDIR}" repo 2>/dev/null
-    exit 0
-  fi
+
   if [[ "${args}" == *"pull"* || "${args}" == *"stop"* || "${args}" == *"start"* || "${args}" == *"down"* || "${args}" == *"up"* || "${args}" == *"cp"* || "${args}" == *"config"* ]]; then
     exit 0
   fi

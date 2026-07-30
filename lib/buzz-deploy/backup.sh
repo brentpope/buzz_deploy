@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/buzz-deploy/backup.sh - Consistent maintenance-quiesced backups and verification
+# lib/buzz-deploy/backup.sh - Consistent maintenance-quiesced backups and strict verification
 
 set -euo pipefail
 
@@ -50,8 +50,12 @@ run_backup_create() {
   fi
 
   if [[ ! -d "${output_dir}" ]]; then
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
     mkdir -p "${output_dir}"
     chmod 0700 "${output_dir}"
+    umask "${old_umask}"
   fi
 
   local abs_output abs_repo
@@ -87,8 +91,16 @@ run_backup_create() {
   timestamp="$(date -u +"%Y%m%dT%H%M%SZ")"
   local archive_name="buzz-backup-${timestamp}.tar.gz"
   local target_archive="${output_dir}/${archive_name}"
+  local tmp_tar="${output_dir}/.${archive_name}.tmp"
 
-  # Stage in temporary directory
+  if [[ -f "${target_archive}" || -L "${target_archive}" ]]; then
+    die 4 "Target backup archive '${target_archive}' already exists or is a symlink."
+  fi
+  if [[ -f "${tmp_tar}" || -L "${tmp_tar}" ]]; then
+    die 4 "Temporary backup archive '${tmp_tar}' already exists or is a symlink."
+  fi
+
+  # Stage in temporary directory under STATE_DIR
   ensure_state_dir
   local stage_dir="${STATE_DIR}/tmp/backup-stage-${timestamp}"
   mkdir -p "${stage_dir}/data"
@@ -96,52 +108,69 @@ run_backup_create() {
 
   log_info "Preparing backup archive ${archive_name}..."
 
-  # Copy configuration file .env (never copy untrusted compose files into backup bundle)
-  cp "${env_file}" "${stage_dir}/.env"
-  chmod 0600 "${stage_dir}/.env"
-
-  # Quiesce application writes
+  # Install recovery handling BEFORE stopping any service
   local relay_was_running=0
-  if docker compose "${COMPOSE_CMD_ARGS[@]}" ps --services --filter "status=running" 2>/dev/null | grep -q "relay"; then
+  local caddy_was_running=0
+  local backup_failed=0
+  local recovery_failed=0
+
+  if run_docker_compose ps --services --filter "status=running" 2>/dev/null | grep -q "^relay$"; then
     relay_was_running=1
-    log_info "Quiescing application writes (stopping relay/caddy)..."
-    if [[ "${mode}" == "public-tls" ]]; then
-      docker compose "${COMPOSE_CMD_ARGS[@]}" stop relay caddy
-    else
-      docker compose "${COMPOSE_CMD_ARGS[@]}" stop relay
-    fi
+  fi
+  if [[ "${mode}" == "public-tls" ]] && run_docker_compose ps --services --filter "status=running" 2>/dev/null | grep -q "^caddy$"; then
+    caddy_was_running=1
   fi
 
   cleanup_backup_trap() {
-    if [[ ${relay_was_running} -eq 1 ]]; then
+    if [[ ${relay_was_running} -eq 1 || ${caddy_was_running} -eq 1 ]]; then
       log_info "Restoring previous running state..."
-      if [[ "${mode}" == "public-tls" ]]; then
-        docker compose "${COMPOSE_CMD_ARGS[@]}" start relay caddy 2>/dev/null || true
-      else
-        docker compose "${COMPOSE_CMD_ARGS[@]}" start relay 2>/dev/null || true
+      if ! run_docker_compose up -d --wait >/dev/null 2>&1; then
+        log_err "CRITICAL: Failed to restore services to running state following backup."
+        recovery_failed=1
       fi
     fi
     rm -rf "${stage_dir}" 2>/dev/null || true
+    if [[ -f "${tmp_tar}" ]]; then
+      rm -f "${tmp_tar}" 2>/dev/null || true
+    fi
   }
   trap cleanup_backup_trap EXIT
+
+  # Copy configuration file .env
+  cp "${env_file}" "${stage_dir}/.env"
+  chmod 0600 "${stage_dir}/.env"
+
+  # Quiesce application writes (stop relay and caddy)
+  if [[ ${relay_was_running} -eq 1 || ${caddy_was_running} -eq 1 ]]; then
+    log_info "Quiescing application writes (stopping relay/caddy)..."
+    if [[ "${mode}" == "public-tls" ]]; then
+      if ! run_docker_compose stop relay caddy; then
+        die 5 "Failed to stop relay and caddy services for backup quiescence."
+      fi
+    else
+      if ! run_docker_compose stop relay; then
+        die 5 "Failed to stop relay service for backup quiescence."
+      fi
+    fi
+  fi
 
   # Export 1: Postgres logical dump
   log_info "Exporting Postgres logical database..."
   local pg_user="${PARSED_ENV[POSTGRES_USER]:-buzz}"
   local pg_db="${PARSED_ENV[POSTGRES_DB]:-buzz}"
-  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T postgres pg_dump -U "${pg_user}" -d "${pg_db}" -Fc > "${stage_dir}/data/postgres.dump"; then
+  if ! run_docker_compose exec -T postgres pg_dump -U "${pg_user}" -d "${pg_db}" -Fc > "${stage_dir}/data/postgres.dump"; then
     die 5 "Postgres export failed"
   fi
   if [[ ! -s "${stage_dir}/data/postgres.dump" ]]; then
     die 5 "Postgres export produced empty file"
   fi
 
-  # Export 2: Redis snapshot (use REDISCLI_AUTH env var to avoid CLI password exposure)
+  # Export 2: Redis snapshot (consume credential inside container to avoid host command-line disclosure)
   log_info "Exporting Redis RDB snapshot..."
-  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T -e REDISCLI_AUTH="${PARSED_ENV[REDIS_PASSWORD]}" redis redis-cli SAVE >/dev/null; then
+  if ! run_docker_compose exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli SAVE' >/dev/null; then
     die 5 "Redis SAVE command failed"
   fi
-  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T redis cat /data/dump.rdb > "${stage_dir}/data/redis.rdb"; then
+  if ! run_docker_compose exec -T redis cat /data/dump.rdb > "${stage_dir}/data/redis.rdb"; then
     die 5 "Redis RDB export failed"
   fi
   if [[ ! -s "${stage_dir}/data/redis.rdb" ]]; then
@@ -150,31 +179,36 @@ run_backup_create() {
 
   # Export 3: MinIO volume contents
   log_info "Exporting MinIO media storage data..."
-  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T minio tar -czf - -C /data . > "${stage_dir}/data/minio.tar.gz"; then
+  if ! run_docker_compose exec -T minio tar -czf - -C /data . > "${stage_dir}/data/minio.tar.gz"; then
     die 5 "MinIO data export failed"
   fi
   if [[ ! -s "${stage_dir}/data/minio.tar.gz" ]]; then
     die 5 "MinIO export produced empty archive"
   fi
 
-  # Export 4: Git repository data
+  # Export 4: Git repository data (use run --rm on stopped relay service)
   log_info "Exporting Git repository storage data..."
-  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T relay tar -czf - -C /data/git . > "${stage_dir}/data/git.tar.gz"; then
+  if ! run_docker_compose run --rm --entrypoint "" relay tar -czf - -C /data/git . > "${stage_dir}/data/git.tar.gz"; then
     die 5 "Git data export failed"
   fi
   if [[ ! -s "${stage_dir}/data/git.tar.gz" ]]; then
     die 5 "Git export produced empty archive"
   fi
 
-  # Export 5: Caddy data volume (if public-tls mode)
+  # Export 5 & 6: Caddy data and config volumes (mandatory in public-tls mode)
   local has_caddy_backup=false
   if [[ "${mode}" == "public-tls" ]]; then
-    log_info "Exporting Caddy TLS state data..."
-    if docker compose "${COMPOSE_CMD_ARGS[@]}" ps --services | grep -q "caddy"; then
-      if docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T caddy tar -czf - -C /data . > "${stage_dir}/data/caddy.tar.gz" 2>/dev/null; then
-        has_caddy_backup=true
-      fi
+    log_info "Exporting Caddy TLS state and config data..."
+    if ! run_docker_compose run --rm --entrypoint "" caddy tar -czf - -C /data . > "${stage_dir}/data/caddy_data.tar.gz"; then
+      die 5 "Caddy data volume export failed"
     fi
+    if ! run_docker_compose run --rm --entrypoint "" caddy tar -czf - -C /config . > "${stage_dir}/data/caddy_config.tar.gz"; then
+      die 5 "Caddy config volume export failed"
+    fi
+    if [[ ! -s "${stage_dir}/data/caddy_data.tar.gz" || ! -s "${stage_dir}/data/caddy_config.tar.gz" ]]; then
+      die 5 "Caddy export produced empty archive file"
+    fi
+    has_caddy_backup=true
   fi
 
   # Create manifest.json with store completion status
@@ -191,7 +225,8 @@ run_backup_create() {
     "redis": true,
     "minio": true,
     "git": true,
-    "caddy": ${has_caddy_backup}
+    "caddy_data": ${has_caddy_backup},
+    "caddy_config": ${has_caddy_backup}
   }
 }
 EOF
@@ -204,14 +239,27 @@ EOF
     chmod 0600 SHA256SUMS
   )
 
-  # Tar & compress archive atomically
-  local tmp_tar="${output_dir}/.${archive_name}.tmp"
+  # Create archive with exclusive mode 0600 permissions
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  touch "${tmp_tar}"
+  chmod 0600 "${tmp_tar}"
+
   (
     cd "${stage_dir}"
     tar -czf "${tmp_tar}" .
   )
-  chmod 0600 "${tmp_tar}"
+  umask "${old_umask}"
+
+  # Verify the staged archive BEFORE final publication rename
+  log_info "Verifying staged backup archive before publication..."
+  if ! run_backup_verify "${tmp_tar}"; then
+    die 5 "Staged backup verification failed. Archive will not be published."
+  fi
+
   mv -f "${tmp_tar}" "${target_archive}"
+  chmod 0600 "${target_archive}"
 
   log_info "Backup created successfully at ${target_archive} (mode 0600)"
 
@@ -219,7 +267,92 @@ EOF
   trap - EXIT
   cleanup_backup_trap
 
+  if [[ ${recovery_failed} -eq 1 ]]; then
+    die 5 "Backup succeeded but service recovery failed."
+  fi
+
   release_op_lock
+}
+
+
+
+# Preflight archive members and nested archives for unsafe headers, links, or traversal
+validate_archive_structure_python() {
+  local archive_path="$1"
+  python3 -c '
+import tarfile, sys, os
+
+archive_path = "'"${archive_path}"'"
+
+if not os.path.exists(archive_path) or os.path.islink(archive_path):
+    sys.exit(1)
+
+allowed_outer = {
+    ".",
+    ".env",
+    "manifest.json",
+    "SHA256SUMS",
+    "data",
+    "data/postgres.dump",
+    "data/redis.rdb",
+    "data/minio.tar.gz",
+    "data/git.tar.gz",
+    "data/caddy_data.tar.gz",
+    "data/caddy_config.tar.gz"
+}
+
+seen_members = set()
+
+with tarfile.open(archive_path, "r:*") as tar:
+    for member in tar.getmembers():
+        name = member.name
+        norm = os.path.normpath(name)
+        if norm.startswith("./"):
+            norm = norm[2:]
+
+        if member.issym() or member.islnk() or member.isfifo() or member.isdev() or member.ischr() or member.isblk():
+            sys.exit(2)
+
+        if ".." in name or name.startswith("/") or norm.startswith("/"):
+            sys.exit(3)
+
+        if norm in seen_members:
+            sys.exit(4)
+        seen_members.add(norm)
+
+        if norm not in allowed_outer and not norm.startswith("data/"):
+            sys.exit(5)
+
+sys.exit(0)
+'
+}
+
+# Preflight nested inner data archives (minio, git, caddy_data, caddy_config)
+validate_nested_archive_python() {
+  local nested_tar_path="$1"
+  python3 -c '
+import tarfile, sys, os
+
+nested_path = "'"${nested_tar_path}"'"
+
+if not os.path.exists(nested_path) or os.path.islink(nested_path):
+    sys.exit(1)
+
+seen_members = set()
+
+with tarfile.open(nested_path, "r:*") as tar:
+    for member in tar.getmembers():
+        name = member.name
+        if member.issym() or member.islnk() or member.isfifo() or member.isdev() or member.ischr() or member.isblk():
+            sys.exit(2)
+        if ".." in name or name.startswith("/"):
+            sys.exit(3)
+        if name in seen_members:
+            sys.exit(4)
+        seen_members.add(name)
+
+sys.exit(0)
+'
 }
 
 run_backup_verify() {
@@ -232,11 +365,25 @@ run_backup_verify() {
     die 2 "Backup archive file not found: ${archive_path}"
   fi
 
+  if [[ -L "${archive_path}" ]]; then
+    die 4 "Backup archive must not be a symlink: ${archive_path}"
+  fi
+
   log_info "Verifying backup archive ${archive_path}..."
 
+  # Structural preflight check before extraction
+  local struct_code=0
+  validate_archive_structure_python "${archive_path}" || struct_code=$?
+  if [[ ${struct_code} -ne 0 ]]; then
+    die 4 "Unsafe backup archive structure (code ${struct_code}): header/symlink/traversal/duplicate rejected"
+  fi
+
   ensure_state_dir
-  VERIFY_TMPDIR="${STATE_DIR}/tmp/verify-$(date +%s)"
+  local verify_timestamp
+  verify_timestamp="$(date +%s%N)"
+  VERIFY_TMPDIR="${STATE_DIR}/tmp/verify-${verify_timestamp}"
   mkdir -p "${VERIFY_TMPDIR}"
+  chmod 0700 "${VERIFY_TMPDIR}"
 
   cleanup_verify() {
     if [[ -n "${VERIFY_TMPDIR:-}" && -d "${VERIFY_TMPDIR}" ]]; then
@@ -261,7 +408,7 @@ run_backup_verify() {
     sha256sum -c SHA256SUMS >/dev/null
   )
 
-  # Verify data stores presence and non-zero size
+  # Check data store files presence and non-zero size
   if [[ ! -s "${VERIFY_TMPDIR}/data/postgres.dump" ]]; then
     die 4 "Corrupt backup: missing or empty postgres.dump"
   fi
@@ -273,6 +420,31 @@ run_backup_verify() {
   fi
   if [[ ! -s "${VERIFY_TMPDIR}/data/git.tar.gz" ]]; then
     die 4 "Corrupt backup: missing or empty git.tar.gz"
+  fi
+
+  # Check Postgres dump header magic (PGDMP) or pg_restore --list
+  local pg_header
+  pg_header="$(head -c 5 "${VERIFY_TMPDIR}/data/postgres.dump" 2>/dev/null || echo "")"
+  if [[ "${pg_header}" != "PGDMP" ]]; then
+    die 4 "Corrupt backup: postgres.dump does not have valid Postgres custom dump header"
+  fi
+
+  # Check Redis RDB header magic (REDIS)
+  local redis_header
+  redis_header="$(head -c 5 "${VERIFY_TMPDIR}/data/redis.rdb" 2>/dev/null || echo "")"
+  if [[ "${redis_header}" != "REDIS" ]]; then
+    die 4 "Corrupt backup: redis.rdb does not have valid Redis RDB header"
+  fi
+
+  # Validate nested inner archives
+  validate_nested_archive_python "${VERIFY_TMPDIR}/data/minio.tar.gz" || die 4 "Corrupt or unsafe nested archive minio.tar.gz"
+  validate_nested_archive_python "${VERIFY_TMPDIR}/data/git.tar.gz" || die 4 "Corrupt or unsafe nested archive git.tar.gz"
+
+  if [[ -f "${VERIFY_TMPDIR}/data/caddy_data.tar.gz" ]]; then
+    validate_nested_archive_python "${VERIFY_TMPDIR}/data/caddy_data.tar.gz" || die 4 "Corrupt or unsafe nested archive caddy_data.tar.gz"
+  fi
+  if [[ -f "${VERIFY_TMPDIR}/data/caddy_config.tar.gz" ]]; then
+    validate_nested_archive_python "${VERIFY_TMPDIR}/data/caddy_config.tar.gz" || die 4 "Corrupt or unsafe nested archive caddy_config.tar.gz"
   fi
 
   log_info "Backup archive ${archive_path} checksums, manifest, and data store components verified successfully."
