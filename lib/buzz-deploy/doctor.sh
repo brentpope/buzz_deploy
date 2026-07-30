@@ -137,8 +137,7 @@ run_doctor() {
     if [[ -f "${env_file}" ]]; then
       parse_env_file "${env_file}"
       validate_env_map
-      build_compose_args "${PARSED_ENV[EXPOSURE_MODE]:-local}"
-      if docker compose "${COMPOSE_CMD_ARGS[@]}" config --quiet 2>/dev/null; then
+      if run_docker_compose config --quiet 2>/dev/null; then
         log_info "Docker Compose syntax render: valid (OK)"
       else
         log_err "Docker Compose syntax rendering failed ('docker compose config' reported errors)"

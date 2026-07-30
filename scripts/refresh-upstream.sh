@@ -4,12 +4,18 @@
 set -euo pipefail
 
 REF=""
+DIGEST=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ref)
       [[ $# -lt 2 ]] && { echo "Error: --ref requires a commit SHA" >&2; exit 2; }
       REF="$2"
+      shift 2
+      ;;
+    --digest)
+      [[ $# -lt 2 ]] && { echo "Error: --digest requires a sha256 digest string" >&2; exit 2; }
+      DIGEST="$2"
       shift 2
       ;;
     *)
@@ -20,13 +26,30 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "${REF}" ]]; then
-  echo "Usage: ./scripts/refresh-upstream.sh --ref <40-character-commit-sha>" >&2
+  echo "Usage: ./scripts/refresh-upstream.sh --ref <40-character-commit-sha> [--digest <sha256:...>]" >&2
   exit 2
 fi
 
 if ! [[ "${REF}" =~ ^[0-9a-fA-F]{40}$ ]]; then
   echo "Error: --ref must be a 40-character hexadecimal commit SHA" >&2
   exit 2
+fi
+
+# Attempt to resolve digest via Docker if not specified
+if [[ -z "${DIGEST}" ]]; then
+  local_target="ghcr.io/block/buzz:${REF}"
+  if command -v docker >/dev/null 2>&1; then
+    DIGEST="$(docker manifest inspect "${local_target}" 2>/dev/null | grep -i "digest" | head -n 1 | sed -E 's/.*"(sha256:[0-9a-f]{64})".*/\1/' || true)"
+  fi
+fi
+
+if [[ -n "${DIGEST}" && ! "${DIGEST}" =~ ^(sha256:)?[0-9a-fA-F]{64}$ ]]; then
+  echo "Error: Invalid image digest format '${DIGEST}'" >&2
+  exit 2
+fi
+
+if [[ -n "${DIGEST}" && ! "${DIGEST}" =~ ^sha256: ]]; then
+  DIGEST="sha256:${DIGEST}"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,12 +73,14 @@ curl --fail -sSL "${UPSTREAM_BASE}/run.sh" -o "${TMP_DIR}/run.upstream.sh"
 chmod -x "${TMP_DIR}/run.upstream.sh"
 
 echo "Computing SHA-256 hashes and updating provenance lock and image overrides..."
-python3 -c '
-import json, hashlib, os, datetime, re
+python3 - "${SCRIPT_DIR}" "${TMP_DIR}" "${REF}" "${DIGEST}" << 'EOF'
+import json, hashlib, os, datetime, sys
 
-repo_dir = "'"${SCRIPT_DIR}"'"
-tmp_dir = "'"${TMP_DIR}"'"
-ref = "'"${REF}"'"
+repo_dir = sys.argv[1]
+tmp_dir = sys.argv[2]
+ref = sys.argv[3]
+digest = sys.argv[4]
+
 lock_path = os.path.join(repo_dir, "deploy/upstream.lock.json")
 images_ov_path = os.path.join(repo_dir, "deploy/overrides/compose.images.yml")
 caddy_ov_path = os.path.join(repo_dir, "deploy/overrides/compose.caddy.images.yml")
@@ -67,8 +92,10 @@ with open(lock_path) as f:
 lock["upstream"]["commit"] = ref
 lock["upstream"]["reviewed_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-# Update relay image source to reflect new commit ref
+# Update relay image source and runtime digest pin
 lock["images"]["relay"]["source"] = f"ghcr.io/block/buzz:{ref}"
+if digest:
+    lock["images"]["relay"]["runtime"] = f"ghcr.io/block/buzz@{digest}"
 
 # Move staged compose files into place
 file_map = {
@@ -88,7 +115,7 @@ for rel_dest, src_file in file_map.items():
         df.write(content)
 
 # Update file hashes
-for item in lock["files"]:
+for item in lock.get("files", []):
     dest = item["destination"]
     filepath = os.path.join(repo_dir, dest)
     with open(filepath, "rb") as gf:
@@ -97,9 +124,9 @@ for item in lock["files"]:
 # Validate image pins and update overrides
 images = lock["images"]
 
-# Write compose.images.yml (base 5 services)
+# Write compose.images.yml (base 6 services: relay, postgres, redis, minio, minio-init, helper)
 base_content = "services:\n"
-base_services = ["relay", "postgres", "redis", "minio", "minio-init"]
+base_services = ["relay", "postgres", "redis", "minio", "minio-init", "helper"]
 for svc in base_services:
     runtime = images[svc]["runtime"]
     base_content += f"  {svc}:\n    image: {runtime}\n"
@@ -120,6 +147,6 @@ with open(lock_path, "w") as f:
     f.write("\n")
 
 print("Updated deploy/upstream.lock.json and image overrides atomically.")
-'
+EOF
 
 echo "Refresh complete. Review changes with 'git diff'."

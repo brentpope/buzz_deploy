@@ -218,13 +218,25 @@ run_init() {
     media_domain="${domain}"
   fi
 
+  local buzz_image_val=""
+  buzz_image_val="$(python3 - "${REPO_ROOT}/deploy/upstream.lock.json" << 'EOF'
+import json, sys
+with open(sys.argv[1]) as f:
+    d = json.load(f)
+print(d.get("images", {}).get("relay", {}).get("runtime", ""))
+EOF
+)"
+  if [[ -z "${buzz_image_val}" ]]; then
+    die 4 "Failed to read relay runtime image digest from deploy/upstream.lock.json"
+  fi
+
   # Build .env content (BUZZ_AUTO_MIGRATE=true on fresh init so stack migrates on startup)
   local env_content
   env_content=$(cat <<EOF
 # Buzz Deploy Environment Configuration
 # Generated at $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-BUZZ_IMAGE=ghcr.io/block/buzz@sha256:38771f4f67150a974001367cafeb648a787cfc38f1d6156d2d021f9295ebf3d6
+BUZZ_IMAGE=${buzz_image_val}
 EXPOSURE_MODE=${mode}
 BUZZ_HTTP_PORT=${http_port}
 CADDY_HTTP_PORT=${caddy_http_port}

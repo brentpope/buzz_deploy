@@ -183,6 +183,8 @@ verify_provenance_and_locks() {
   local images_override="${REPO_ROOT}/deploy/overrides/compose.images.yml"
   local caddy_images_override="${REPO_ROOT}/deploy/overrides/compose.caddy.images.yml"
 
+  local local_override="${REPO_ROOT}/deploy/overrides/compose.local.yml"
+
   if [[ ! -f "${lock_file}" ]]; then
     die 4 "Lock file missing: ${lock_file}"
   fi
@@ -195,15 +197,20 @@ verify_provenance_and_locks() {
     die 4 "Caddy images override missing: ${caddy_images_override}"
   fi
 
+  if [[ ! -f "${local_override}" ]]; then
+    die 4 "Local compose override missing: ${local_override}"
+  fi
+
   # Validate lock schema, file hashes, exact service membership, and image overrides
   local check_result=0
-  python3 -c '
+  python3 - "${lock_file}" "${REPO_ROOT}" "${images_override}" "${caddy_images_override}" "${local_override}" << 'EOF' || check_result=$?
 import json, hashlib, sys, os, re
 
-lock_path = "'"${lock_file}"'"
-repo_root = "'"${REPO_ROOT}"'"
-images_ov_path = "'"${images_override}"'"
-caddy_ov_path = "'"${caddy_images_override}"'"
+lock_path = sys.argv[1]
+repo_root = sys.argv[2]
+images_ov_path = sys.argv[3]
+caddy_ov_path = sys.argv[4]
+local_ov_path = sys.argv[5]
 
 with open(lock_path) as f:
     lock = json.load(f)
@@ -217,7 +224,8 @@ expected_files = {
     "deploy/compose/README.upstream.md",
     "deploy/compose/compose.caddy.yml",
     "deploy/compose/compose.yml",
-    "deploy/compose/run.upstream.sh"
+    "deploy/compose/run.upstream.sh",
+    "deploy/overrides/compose.local.yml"
 }
 
 files_in_lock = set()
@@ -236,7 +244,7 @@ for entry in lock.get("files", []):
 if files_in_lock != expected_files:
     sys.exit(1)
 
-expected_services = {"relay", "postgres", "redis", "minio", "minio-init", "caddy"}
+expected_services = {"relay", "postgres", "redis", "minio", "minio-init", "caddy", "helper"}
 images = lock.get("images", {})
 if set(images.keys()) != expected_services:
     sys.exit(1)
@@ -269,7 +277,7 @@ def parse_simple_yaml(path):
 base_ov = parse_simple_yaml(images_ov_path)
 caddy_ov = parse_simple_yaml(caddy_ov_path)
 
-base_expected = {"relay", "postgres", "redis", "minio", "minio-init"}
+base_expected = {"relay", "postgres", "redis", "minio", "minio-init", "helper"}
 if set(base_ov.keys()) != base_expected:
     sys.exit(5)
 
@@ -286,7 +294,8 @@ for svc in base_expected:
 
 if caddy_ov["caddy"].get("image", "") != images["caddy"]["runtime"]:
     sys.exit(6)
-' || check_result=$?
+EOF
+  check_result=$?
 
   if [[ ${check_result} -eq 1 ]]; then
     die 4 "Lock file schema invalid in ${lock_file}"

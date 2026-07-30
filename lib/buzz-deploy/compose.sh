@@ -13,12 +13,12 @@ fi
 # Returns array of docker compose file flags in fixed required order
 build_compose_args() {
   local mode="$1"
+  local env_file="${2:-${BUZZ_COMPOSE_ENV_FILE:-${REPO_ROOT}/deploy/compose/.env}}"
   local base_compose="${REPO_ROOT}/deploy/compose/compose.yml"
   local images_override="${REPO_ROOT}/deploy/overrides/compose.images.yml"
   local caddy_images_override="${REPO_ROOT}/deploy/overrides/compose.caddy.images.yml"
   local local_override="${REPO_ROOT}/deploy/overrides/compose.local.yml"
   local caddy_override="${REPO_ROOT}/deploy/compose/compose.caddy.yml"
-  local env_file="${REPO_ROOT}/deploy/compose/.env"
 
   verify_provenance_and_locks
 
@@ -72,12 +72,12 @@ run_docker_compose() {
 
   verify_provenance_and_locks
 
-  local env_file="${REPO_ROOT}/deploy/compose/.env"
+  local env_file="${BUZZ_COMPOSE_ENV_FILE:-${REPO_ROOT}/deploy/compose/.env}"
   parse_env_file "${env_file}"
   validate_env_map
   local mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
 
-  build_compose_args "${mode}"
+  build_compose_args "${mode}" "${env_file}"
 
   env -i \
     PATH="${PATH}" \
@@ -91,6 +91,7 @@ run_docker_compose() {
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
     BUZZ_TEST_MODE="${BUZZ_TEST_MODE:-0}" \
     BUZZ_PROJECT_NAME="${BUZZ_PROJECT_NAME:-}" \
+    BUZZ_COMPOSE_ENV_FILE="${BUZZ_COMPOSE_ENV_FILE:-}" \
     GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
     docker compose "${COMPOSE_CMD_ARGS[@]}" "$@"
 }
