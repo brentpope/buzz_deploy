@@ -8,6 +8,7 @@ echo "=== Running lock file contract tests ==="
 
 LOCK_FILE="${SCRIPT_DIR}/deploy/upstream.lock.json"
 IMAGES_OVERRIDE="${SCRIPT_DIR}/deploy/overrides/compose.images.yml"
+CADDY_IMAGES_OVERRIDE="${SCRIPT_DIR}/deploy/overrides/compose.caddy.images.yml"
 
 python3 -c '
 import json, sys, os, re
@@ -34,12 +35,24 @@ for svc in required_services:
 print("OK: Lock file schema and immutable digests verified for all services.")
 '
 
-# Verify compose.images.yml contains digest overrides for all services
-for svc in relay postgres redis minio minio-init caddy; do
+# Verify compose.images.yml contains digest overrides for base services
+for svc in relay postgres redis minio minio-init; do
   if ! grep -q "@sha256:" "${IMAGES_OVERRIDE}"; then
     echo "FAIL: ${IMAGES_OVERRIDE} missing digest override for ${svc}" >&2
     exit 1
   fi
 done
+
+# Ensure caddy is not in compose.images.yml to prevent unintended caddy container in local mode
+if grep -q "caddy:" "${IMAGES_OVERRIDE}"; then
+  echo "FAIL: ${IMAGES_OVERRIDE} must not define caddy service in local topology" >&2
+  exit 1
+fi
+
+# Verify compose.caddy.images.yml contains digest override for caddy
+if ! grep -q "@sha256:" "${CADDY_IMAGES_OVERRIDE}"; then
+  echo "FAIL: ${CADDY_IMAGES_OVERRIDE} missing digest override for caddy" >&2
+  exit 1
+fi
 
 echo "PASS: Lock file contracts verified."
