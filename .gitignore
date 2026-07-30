@@ -1,0 +1,10 @@
+# Configuration and runtime state
+deploy/compose/.env
+.buzz-deploy/
+
+# Backups and temporary artifacts
+*.tar.gz
+*.dump
+*.rdb
+tmp/
+scratch/

@@ -1,0 +1,3 @@
+services:
+  relay:
+    image: ghcr.io/block/buzz@sha256:38771f4f67150a974001367cafeb648a787cfc38f1d6156d2d021f9295ebf3d6

@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "upstream": {
+    "repository": "https://github.com/block/buzz",
+    "commit": "c9aa55505c544c608ff71648bbfd21b235637f19",
+    "release": null,
+    "reviewed_at": "2026-07-30T15:33:26Z"
+  },
+  "images": {
+    "relay": {
+      "source": "ghcr.io/block/buzz:c9aa55505c544c608ff71648bbfd21b235637f19",
+      "runtime": "ghcr.io/block/buzz@sha256:38771f4f67150a974001367cafeb648a787cfc38f1d6156d2d021f9295ebf3d6",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ]
+    },
+    "postgres": {
+      "source": "postgres:17-alpine",
+      "runtime": "postgres:17-alpine"
+    },
+    "redis": {
+      "source": "redis:7-alpine",
+      "runtime": "redis:7-alpine"
+    },
+    "minio": {
+      "source": "minio/minio:RELEASE.2025-09-07T16-13-09Z",
+      "runtime": "minio/minio:RELEASE.2025-09-07T16-13-09Z"
+    },
+    "minio-init": {
+      "source": "minio/mc:RELEASE.2025-08-13T08-35-41Z",
+      "runtime": "minio/mc:RELEASE.2025-08-13T08-35-41Z"
+    },
+    "caddy": {
+      "source": "caddy:2-alpine",
+      "runtime": "caddy:2-alpine"
+    }
+  },
+  "files": [
+    {
+      "source": "deploy/compose/.env.example",
+      "destination": "deploy/compose/.env.example",
+      "sha256": "4fe0c62097dac020f33fdd508ed6ac74faf0a9d16cc0110b508a3ae4983fdfa5"
+    },
+    {
+      "source": "deploy/compose/Caddyfile",
+      "destination": "deploy/compose/Caddyfile",
+      "sha256": "0f7f2cf467ea6a47450f4afa3cab1540b05e43bee7d12ac3da49295bbd109524"
+    },
+    {
+      "source": "deploy/compose/README.md",
+      "destination": "deploy/compose/README.upstream.md",
+      "sha256": "f7f077fdf54b7204a2bbe9a00cb6f29cd8ce68ef828d0dc8d62db48b4282985b"
+    },
+    {
+      "source": "deploy/compose/compose.caddy.yml",
+      "destination": "deploy/compose/compose.caddy.yml",
+      "sha256": "d812927a27a894554b2db78a3690144c2c3d87871e916e0ee2d72dcd22f7831e"
+    },
+    {
+      "source": "deploy/compose/compose.yml",
+      "destination": "deploy/compose/compose.yml",
+      "sha256": "01ea2d7754a9ea7bf4eac42006af32c85a465fc53e41ef1a8ef371e01a0a0489"
+    },
+    {
+      "source": "deploy/compose/run.sh",
+      "destination": "deploy/compose/run.upstream.sh",
+      "sha256": "1bf7dfe59576a03f28df2b9af30003e91d012df2f2c10dcf780a16167bb95f1f"
+    }
+  ]
+}
