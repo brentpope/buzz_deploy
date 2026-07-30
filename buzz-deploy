@@ -18,6 +18,7 @@ source "${REPO_ROOT}/lib/buzz-deploy/lifecycle.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/members.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/backup.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/restore.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/upgrade.sh"
 
 show_usage() {
   cat <<EOF
@@ -38,6 +39,7 @@ Commands:
   members       Manage relay membership (add|remove|list)
   backup        Create or verify backups (create --output /path | verify /path)
   restore       Restore deployment from backup archive (--confirm-project buzz-prod)
+  upgrade       Plan or apply upgrades (plan | apply --backup-dir /path)
   version       Display wrapper version
 
 Options:
@@ -106,6 +108,9 @@ main() {
       ;;
     restore)
       run_restore "$@"
+      ;;
+    upgrade)
+      run_upgrade "$@"
       ;;
     *)
       log_err "Unknown command: ${cmd}"
