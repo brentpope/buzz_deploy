@@ -54,6 +54,14 @@
         "linux/amd64",
         "linux/arm64"
       ]
+    },
+    "helper": {
+      "source": "alpine:3.20.3",
+      "runtime": "alpine@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd1367effd16dc0d06d",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ]
     }
   },
   "files": [
@@ -75,17 +83,22 @@
     {
       "source": "deploy/compose/compose.caddy.yml",
       "destination": "deploy/compose/compose.caddy.yml",
-      "sha256": "d812927a27a894554b2db78a3690144c2c3d87871e916e0ee2d72dcd22f7831e"
+      "sha256": "13f43c6cdd15ac8457f6d83c5cff20fdcac2334376648e8e677336c4aca26575"
     },
     {
       "source": "deploy/compose/compose.yml",
       "destination": "deploy/compose/compose.yml",
-      "sha256": "01ea2d7754a9ea7bf4eac42006af32c85a465fc53e41ef1a8ef371e01a0a0489"
+      "sha256": "733ce862897a9805aad9d730b2451d5a1060d50be39c7de16186df43cda53209"
     },
     {
       "source": "deploy/compose/run.sh",
       "destination": "deploy/compose/run.upstream.sh",
       "sha256": "1bf7dfe59576a03f28df2b9af30003e91d012df2f2c10dcf780a16167bb95f1f"
+    },
+    {
+      "source": "deploy/overrides/compose.local.yml",
+      "destination": "deploy/overrides/compose.local.yml",
+      "sha256": "bba18665a7a7974d05df09a16981c3f03bd6d234777d7dd9a992a64c8d5391d5"
     }
   ]
 }

@@ -49,6 +49,10 @@ run_backup_create() {
     die 2 "--output path must be an absolute path starting with '/'"
   fi
 
+  if [[ -L "${output_dir}" ]]; then
+    die 4 "Backup output directory '${output_dir}' must not be a symlink."
+  fi
+
   if [[ ! -d "${output_dir}" ]]; then
     local old_umask
     old_umask="$(umask)"
@@ -56,6 +60,19 @@ run_backup_create() {
     mkdir -p "${output_dir}"
     chmod 0700 "${output_dir}"
     umask "${old_umask}"
+  fi
+
+  # Ownership & permissions check on existing output directory
+  local current_uid dir_uid dir_mode
+  current_uid="$(id -u)"
+  dir_uid="$(stat -c "%u" "${output_dir}" 2>/dev/null || stat -f "%u" "${output_dir}")"
+  if [[ "${dir_uid}" != "${current_uid}" && "${current_uid}" != "0" ]]; then
+    die 4 "Backup output directory '${output_dir}' is owned by UID ${dir_uid}, expected UID ${current_uid}."
+  fi
+
+  dir_mode="$(stat -c "%a" "${output_dir}" 2>/dev/null || stat -f "%Lp" "${output_dir}")"
+  if [[ "${dir_mode}" =~ [2367]$ || "${dir_mode}" =~ [2367].$ ]]; then
+    die 4 "Backup output directory '${output_dir}' permissions (${dir_mode}) are unsafe (group/world writable)."
   fi
 
   local abs_output abs_repo
@@ -165,7 +182,7 @@ run_backup_create() {
     die 5 "Postgres export produced empty file"
   fi
 
-  # Export 2: Redis snapshot (consume credential inside container to avoid host command-line disclosure)
+  # Export 2: Redis snapshot
   log_info "Exporting Redis RDB snapshot..."
   if ! run_docker_compose exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli SAVE' >/dev/null; then
     die 5 "Redis SAVE command failed"
@@ -177,18 +194,18 @@ run_backup_create() {
     die 5 "Redis RDB export produced empty file"
   fi
 
-  # Export 3: MinIO volume contents
+  # Export 3: MinIO volume contents using dedicated helper container with mounted volume
   log_info "Exporting MinIO media storage data..."
-  if ! run_docker_compose exec -T minio tar -czf - -C /data . > "${stage_dir}/data/minio.tar.gz"; then
+  if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/minio . > "${stage_dir}/data/minio.tar.gz"; then
     die 5 "MinIO data export failed"
   fi
   if [[ ! -s "${stage_dir}/data/minio.tar.gz" ]]; then
     die 5 "MinIO export produced empty archive"
   fi
 
-  # Export 4: Git repository data (use run --rm on stopped relay service)
+  # Export 4: Git repository data using dedicated helper container with mounted volume
   log_info "Exporting Git repository storage data..."
-  if ! run_docker_compose run --rm --entrypoint "" relay tar -czf - -C /data/git . > "${stage_dir}/data/git.tar.gz"; then
+  if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/git . > "${stage_dir}/data/git.tar.gz"; then
     die 5 "Git data export failed"
   fi
   if [[ ! -s "${stage_dir}/data/git.tar.gz" ]]; then
@@ -199,16 +216,30 @@ run_backup_create() {
   local has_caddy_backup=false
   if [[ "${mode}" == "public-tls" ]]; then
     log_info "Exporting Caddy TLS state and config data..."
-    if ! run_docker_compose run --rm --entrypoint "" caddy tar -czf - -C /data . > "${stage_dir}/data/caddy_data.tar.gz"; then
+    if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/caddy-data . > "${stage_dir}/data/caddy_data.tar.gz"; then
       die 5 "Caddy data volume export failed"
     fi
-    if ! run_docker_compose run --rm --entrypoint "" caddy tar -czf - -C /config . > "${stage_dir}/data/caddy_config.tar.gz"; then
+    if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/caddy-config . > "${stage_dir}/data/caddy_config.tar.gz"; then
       die 5 "Caddy config volume export failed"
     fi
     if [[ ! -s "${stage_dir}/data/caddy_data.tar.gz" || ! -s "${stage_dir}/data/caddy_config.tar.gz" ]]; then
       die 5 "Caddy export produced empty archive file"
     fi
     has_caddy_backup=true
+  fi
+
+  # Read dynamic upstream commit SHA from lock file
+  local current_commit=""
+  current_commit="$(python3 - "${REPO_ROOT}/deploy/upstream.lock.json" << 'EOF'
+import json, sys
+with open(sys.argv[1]) as f:
+    d = json.load(f)
+print(d.get("upstream", {}).get("commit", ""))
+EOF
+)"
+
+  if [[ -z "${current_commit}" ]]; then
+    die 4 "Failed to read upstream commit from deploy/upstream.lock.json"
   fi
 
   # Create manifest.json with store completion status
@@ -218,7 +249,7 @@ run_backup_create() {
   "created_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
   "project_name": "${PROJECT_NAME:-buzz-prod}",
   "exposure_mode": "${mode}",
-  "upstream_commit": "c9aa55505c544c608ff71648bbfd21b235637f19",
+  "upstream_commit": "${current_commit}",
   "relay_image": "${PARSED_ENV[BUZZ_IMAGE]}",
   "components": {
     "postgres": true,
@@ -239,18 +270,20 @@ EOF
     chmod 0600 SHA256SUMS
   )
 
-  # Create archive with exclusive mode 0600 permissions
-  local old_umask
-  old_umask="$(umask)"
-  umask 077
-  touch "${tmp_tar}"
-  chmod 0600 "${tmp_tar}"
+  # Create temporary archive file exclusively (fail-closed if file exists or is symlink)
+  python3 - "${tmp_tar}" << 'EOF'
+import sys, os
+path = sys.argv[1]
+if os.path.exists(path) or os.path.islink(path):
+    sys.exit(1)
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.close(fd)
+EOF
 
   (
     cd "${stage_dir}"
     tar -czf "${tmp_tar}" .
   )
-  umask "${old_umask}"
 
   # Verify the staged archive BEFORE final publication rename
   log_info "Verifying staged backup archive before publication..."
@@ -274,15 +307,13 @@ EOF
   release_op_lock
 }
 
-
-
 # Preflight archive members and nested archives for unsafe headers, links, or traversal
 validate_archive_structure_python() {
   local archive_path="$1"
-  python3 -c '
+  python3 - "${archive_path}" << 'EOF'
 import tarfile, sys, os
 
-archive_path = "'"${archive_path}"'"
+archive_path = sys.argv[1]
 
 if not os.path.exists(archive_path) or os.path.islink(archive_path):
     sys.exit(1)
@@ -324,16 +355,16 @@ with tarfile.open(archive_path, "r:*") as tar:
             sys.exit(5)
 
 sys.exit(0)
-'
+EOF
 }
 
 # Preflight nested inner data archives (minio, git, caddy_data, caddy_config)
 validate_nested_archive_python() {
   local nested_tar_path="$1"
-  python3 -c '
+  python3 - "${nested_tar_path}" << 'EOF'
 import tarfile, sys, os
 
-nested_path = "'"${nested_tar_path}"'"
+nested_path = sys.argv[1]
 
 if not os.path.exists(nested_path) or os.path.islink(nested_path):
     sys.exit(1)
@@ -352,7 +383,7 @@ with tarfile.open(nested_path, "r:*") as tar:
         seen_members.add(name)
 
 sys.exit(0)
-'
+EOF
 }
 
 run_backup_verify() {
@@ -390,7 +421,7 @@ run_backup_verify() {
       rm -rf "${VERIFY_TMPDIR}" 2>/dev/null || true
     fi
   }
-  trap cleanup_verify EXIT
+  trap cleanup_verify RETURN
 
   tar -xzf "${archive_path}" -C "${VERIFY_TMPDIR}"
 
@@ -422,7 +453,7 @@ run_backup_verify() {
     die 4 "Corrupt backup: missing or empty git.tar.gz"
   fi
 
-  # Check Postgres dump header magic (PGDMP) or pg_restore --list
+  # Check Postgres dump header magic (PGDMP)
   local pg_header
   pg_header="$(head -c 5 "${VERIFY_TMPDIR}/data/postgres.dump" 2>/dev/null || echo "")"
   if [[ "${pg_header}" != "PGDMP" ]]; then
@@ -448,4 +479,5 @@ run_backup_verify() {
   fi
 
   log_info "Backup archive ${archive_path} checksums, manifest, and data store components verified successfully."
+  cleanup_verify
 }

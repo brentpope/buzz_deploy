@@ -23,7 +23,7 @@ commit = upstream.get("commit", "")
 assert re.match(r"^[0-9a-f]{40}$", commit), f"invalid commit hash: {commit}"
 
 images = lock.get("images", {})
-required_services = ["relay", "postgres", "redis", "minio", "minio-init", "caddy"]
+required_services = ["relay", "postgres", "redis", "minio", "minio-init", "caddy", "helper"]
 
 for svc in required_services:
     assert svc in images, f"{svc} missing from lock images"
@@ -36,7 +36,7 @@ print("OK: Lock file schema and immutable digests verified for all services.")
 '
 
 # Verify compose.images.yml contains digest overrides for base services
-for svc in relay postgres redis minio minio-init; do
+for svc in relay postgres redis minio minio-init helper; do
   if ! grep -q "@sha256:" "${IMAGES_OVERRIDE}"; then
     echo "FAIL: ${IMAGES_OVERRIDE} missing digest override for ${svc}" >&2
     exit 1
