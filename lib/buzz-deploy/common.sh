@@ -35,7 +35,10 @@ die() {
   local code="$1"
   shift
   log_err "$*"
-  release_op_lock
+  OP_LOCK_DEPTH=0
+  if [[ -f "${LOCK_FILE}" ]]; then
+    flock -u "${LOCK_FD}" 2>/dev/null || true
+  fi
   exit "${code}"
 }
 
@@ -108,20 +111,30 @@ atomic_write() {
   umask "${old_umask}"
 }
 
-# Exclusive operation locking
+# Re-entrant exclusive operation locking
 LOCK_FD=200
+OP_LOCK_DEPTH=0
+
 acquire_op_lock() {
   ensure_state_dir
-  eval "exec ${LOCK_FD}>\"${LOCK_FILE}\""
-  if ! flock -n "${LOCK_FD}"; then
-    log_err "Another buzz-deploy operation is currently in progress."
-    exit 4
+  if [[ "${OP_LOCK_DEPTH}" -eq 0 ]]; then
+    eval "exec ${LOCK_FD}>\"${LOCK_FILE}\""
+    if ! flock -n "${LOCK_FD}"; then
+      log_err "Another buzz-deploy operation is currently in progress."
+      exit 4
+    fi
   fi
+  OP_LOCK_DEPTH=$((OP_LOCK_DEPTH + 1))
 }
 
 release_op_lock() {
-  if [[ -f "${LOCK_FILE}" ]]; then
-    flock -u "${LOCK_FD}" 2>/dev/null || true
+  if [[ "${OP_LOCK_DEPTH}" -gt 0 ]]; then
+    OP_LOCK_DEPTH=$((OP_LOCK_DEPTH - 1))
+    if [[ "${OP_LOCK_DEPTH}" -eq 0 ]]; then
+      if [[ -f "${LOCK_FILE}" ]]; then
+        flock -u "${LOCK_FD}" 2>/dev/null || true
+      fi
+    fi
   fi
 }
 
@@ -168,6 +181,7 @@ redact_secrets() {
 verify_provenance_and_locks() {
   local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
   local images_override="${REPO_ROOT}/deploy/overrides/compose.images.yml"
+  local caddy_images_override="${REPO_ROOT}/deploy/overrides/compose.caddy.images.yml"
 
   if [[ ! -f "${lock_file}" ]]; then
     die 4 "Lock file missing: ${lock_file}"
@@ -177,13 +191,19 @@ verify_provenance_and_locks() {
     die 4 "Images override missing: ${images_override}"
   fi
 
-  # Validate file hashes listed in upstream.lock.json
-  local missing_or_bad=0
+  if [[ ! -f "${caddy_images_override}" ]]; then
+    die 4 "Caddy images override missing: ${caddy_images_override}"
+  fi
+
+  # Validate lock schema, file hashes, exact service membership, and image overrides
+  local check_result=0
   python3 -c '
-import json, hashlib, sys, os
+import json, hashlib, sys, os, re
 
 lock_path = "'"${lock_file}"'"
 repo_root = "'"${REPO_ROOT}"'"
+images_ov_path = "'"${images_override}"'"
+caddy_ov_path = "'"${caddy_images_override}"'"
 
 with open(lock_path) as f:
     lock = json.load(f)
@@ -191,36 +211,94 @@ with open(lock_path) as f:
 if lock.get("schema") != 1:
     sys.exit(1)
 
+expected_files = {
+    "deploy/compose/.env.example",
+    "deploy/compose/Caddyfile",
+    "deploy/compose/README.upstream.md",
+    "deploy/compose/compose.caddy.yml",
+    "deploy/compose/compose.yml",
+    "deploy/compose/run.upstream.sh"
+}
+
+files_in_lock = set()
 for entry in lock.get("files", []):
     rel_path = entry.get("destination")
+    files_in_lock.add(rel_path)
     expected_hash = entry.get("sha256")
     full_path = os.path.join(repo_root, rel_path)
-    if not os.path.exists(full_path):
+    if not os.path.exists(full_path) or os.path.islink(full_path):
         sys.exit(2)
     with open(full_path, "rb") as f:
         actual_hash = hashlib.sha256(f.read()).hexdigest()
     if actual_hash != expected_hash:
         sys.exit(3)
 
+if files_in_lock != expected_files:
+    sys.exit(1)
+
+expected_services = {"relay", "postgres", "redis", "minio", "minio-init", "caddy"}
 images = lock.get("images", {})
+if set(images.keys()) != expected_services:
+    sys.exit(1)
+
 for svc, details in images.items():
+    source = details.get("source", "")
     runtime = details.get("runtime", "")
-    if "@sha256:" not in runtime:
+    platforms = details.get("platforms", [])
+    if not source or not runtime or not re.search(r"@sha256:[0-9a-f]{64}$", runtime):
         sys.exit(4)
-' || missing_or_bad=$?
+    if "linux/amd64" not in platforms or "linux/arm64" not in platforms:
+        sys.exit(4)
 
-  if [[ ${missing_or_bad} -eq 1 ]]; then
+def parse_simple_yaml(path):
+    svcs = {}
+    cur = None
+    with open(path) as f:
+        for line in f:
+            l = line.strip()
+            if not l or l.startswith("#"):
+                continue
+            if line.startswith("  ") and not line.startswith("    ") and l.endswith(":"):
+                cur = l[:-1]
+                svcs[cur] = {}
+            elif line.startswith("    ") and cur and ":" in l:
+                k, v = l.split(":", 1)
+                svcs[cur][k.strip()] = v.strip()
+    return svcs
+
+base_ov = parse_simple_yaml(images_ov_path)
+caddy_ov = parse_simple_yaml(caddy_ov_path)
+
+base_expected = {"relay", "postgres", "redis", "minio", "minio-init"}
+if set(base_ov.keys()) != base_expected:
+    sys.exit(5)
+
+if "caddy" in base_ov:
+    sys.exit(5)
+
+if set(caddy_ov.keys()) != {"caddy"}:
+    sys.exit(5)
+
+for svc in base_expected:
+    img = base_ov[svc].get("image", "")
+    if img != images[svc]["runtime"]:
+        sys.exit(6)
+
+if caddy_ov["caddy"].get("image", "") != images["caddy"]["runtime"]:
+    sys.exit(6)
+' || check_result=$?
+
+  if [[ ${check_result} -eq 1 ]]; then
     die 4 "Lock file schema invalid in ${lock_file}"
-  elif [[ ${missing_or_bad} -eq 2 ]]; then
-    die 4 "Missing vendored file specified in ${lock_file}"
-  elif [[ ${missing_or_bad} -eq 3 ]]; then
+  elif [[ ${check_result} -eq 2 ]]; then
+    die 4 "Missing or invalid vendored file specified in ${lock_file}"
+  elif [[ ${check_result} -eq 3 ]]; then
     die 4 "File hash mismatch for vendored bundle in ${lock_file}"
-  elif [[ ${missing_or_bad} -eq 4 ]]; then
-    die 4 "Image runtime missing digest pin in ${lock_file}"
-  fi
-
-  # Check compose.images.yml overrides contain digest pins
-  if ! grep -q "@sha256:" "${images_override}"; then
-    die 4 "Images override ${images_override} must contain immutable sha256 digests."
+  elif [[ ${check_result} -eq 4 ]]; then
+    die 4 "Image runtime digest pin or platform specifications invalid in ${lock_file}"
+  elif [[ ${check_result} -eq 5 ]]; then
+    die 4 "Image override files schema membership invalid"
+  elif [[ ${check_result} -eq 6 ]]; then
+    die 4 "Image override value does not match lock runtime pin"
   fi
 }
