@@ -21,7 +21,7 @@ BUZZ_DOMAIN=127.0.0.1
 RELAY_URL=ws://127.0.0.1:3000
 BUZZ_MEDIA_BASE_URL=http://127.0.0.1:3000/media
 BUZZ_MEDIA_SERVER_DOMAIN=127.0.0.1
-BUZZ_CORS_ORIGINS=http://127.0.0.1:3000
+BUZZ_CORS_ORIGINS=http://127.0.0.1:3000,http://localhost:3000
 BUZZ_REQUIRE_AUTH_TOKEN=true
 BUZZ_REQUIRE_RELAY_MEMBERSHIP=true
 BUZZ_AUTO_MIGRATE=false
@@ -48,13 +48,14 @@ assert_contains "${ARGS_STR}" "deploy/compose/compose.yml" "Base compose file"
 assert_contains "${ARGS_STR}" "deploy/overrides/compose.images.yml" "Images override file"
 assert_contains "${ARGS_STR}" "deploy/overrides/compose.local.yml" "Local override file"
 assert_not_contains "${ARGS_STR}" "compose.caddy.yml" "Caddy override must not be present in local mode"
-assert_not_contains "${ARGS_STR}" "docker-compose.yml" "Root compose must not be present"
+assert_not_contains "${ARGS_STR}" "compose.caddy.images.yml" "Caddy images override must not be present in local mode"
 
 # 2. Public-tls mode compose args order
 build_compose_args "public-tls"
 ARGS_STR_TLS="${COMPOSE_CMD_ARGS[*]}"
 
 assert_contains "${ARGS_STR_TLS}" "deploy/compose/compose.caddy.yml" "Caddy override file"
+assert_contains "${ARGS_STR_TLS}" "deploy/overrides/compose.caddy.images.yml" "Caddy images override file"
 assert_not_contains "${ARGS_STR_TLS}" "compose.local.yml" "Local override must not be present in public-tls mode"
 
 teardown_test_env

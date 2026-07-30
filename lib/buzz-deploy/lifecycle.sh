@@ -3,10 +3,24 @@
 
 set -euo pipefail
 
+record_active_provenance_if_missing() {
+  local repo_lock="${REPO_ROOT}/deploy/upstream.lock.json"
+  local active_lock="${STATE_DIR}/active-lock.json"
+
+  if [[ ! -f "${active_lock}" && -f "${repo_lock}" ]]; then
+    ensure_state_dir
+    local lock_content
+    lock_content="$(cat "${repo_lock}")"
+    atomic_write "${active_lock}" "${lock_content}"
+    log_info "Recorded initial active deployment lock (.buzz-deploy/active-lock.json)."
+  fi
+}
+
 run_up() {
   acquire_op_lock
   log_info "Starting Buzz deployment stack..."
   run_docker_compose up -d --wait
+  record_active_provenance_if_missing
   log_info "Stack started successfully."
   release_op_lock
 }
@@ -22,9 +36,9 @@ run_down() {
 
 run_restart() {
   acquire_op_lock
-  log_info "Restarting Buzz deployment stack..."
-  run_docker_compose restart
-  log_info "Stack restarted."
+  log_info "Reconciling and restarting Buzz deployment stack..."
+  run_docker_compose up -d --wait --force-recreate --remove-orphans
+  log_info "Stack reconciled and restarted."
   release_op_lock
 }
 

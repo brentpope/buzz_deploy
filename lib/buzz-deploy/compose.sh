@@ -15,6 +15,7 @@ build_compose_args() {
   local mode="$1"
   local base_compose="${REPO_ROOT}/deploy/compose/compose.yml"
   local images_override="${REPO_ROOT}/deploy/overrides/compose.images.yml"
+  local caddy_images_override="${REPO_ROOT}/deploy/overrides/compose.caddy.images.yml"
   local local_override="${REPO_ROOT}/deploy/overrides/compose.local.yml"
   local caddy_override="${REPO_ROOT}/deploy/compose/compose.caddy.yml"
   local env_file="${REPO_ROOT}/deploy/compose/.env"
@@ -26,6 +27,9 @@ build_compose_args() {
   fi
   if [[ ! -f "${images_override}" ]]; then
     die 2 "Images override missing: ${images_override}"
+  fi
+  if [[ ! -f "${caddy_images_override}" ]]; then
+    die 2 "Caddy images override missing: ${caddy_images_override}"
   fi
   if [[ ! -f "${env_file}" ]]; then
     die 4 "Configuration file missing. Please run './buzz-deploy init' first."
@@ -48,13 +52,13 @@ build_compose_args() {
     if [[ ! -f "${caddy_override}" ]]; then
       die 2 "Caddy override missing: ${caddy_override}"
     fi
-    COMPOSE_CMD_ARGS+=("-f" "${caddy_override}")
+    COMPOSE_CMD_ARGS+=("-f" "${caddy_override}" "-f" "${caddy_images_override}")
   else
     die 2 "Invalid exposure mode '${mode}'"
   fi
 }
 
-# Run docker compose wrapper with prerequisite, version, and provenance checks
+# Run docker compose wrapper with prerequisite, version, provenance, and controlled environment checks
 run_docker_compose() {
   if ! command -v docker >/dev/null 2>&1; then
     die 3 "Docker executable not found on host. Docker Engine & Compose v2.24.4+ are required."
@@ -75,5 +79,18 @@ run_docker_compose() {
 
   build_compose_args "${mode}"
 
-  docker compose "${COMPOSE_CMD_ARGS[@]}" "$@"
+  env -i \
+    PATH="${PATH}" \
+    HOME="${HOME:-}" \
+    USER="${USER:-}" \
+    TMPDIR="${TMPDIR:-/tmp}" \
+    TERM="${TERM:-xterm}" \
+    DOCKER_HOST="${DOCKER_HOST:-}" \
+    DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
+    DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
+    DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+    BUZZ_TEST_MODE="${BUZZ_TEST_MODE:-0}" \
+    BUZZ_PROJECT_NAME="${BUZZ_PROJECT_NAME:-}" \
+    GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+    docker compose "${COMPOSE_CMD_ARGS[@]}" "$@"
 }
