@@ -15,6 +15,7 @@ source "${REPO_ROOT}/lib/buzz-deploy/init.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/doctor.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/compose.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/lifecycle.sh"
+source "${REPO_ROOT}/lib/buzz-deploy/members.sh"
 
 show_usage() {
   cat <<EOF
@@ -32,6 +33,7 @@ Commands:
   restart       Restart stack services
   status        Display container status
   logs          Show container logs [relay|postgres|redis|minio|caddy] [--tail N]
+  members       Manage relay membership (add|remove|list)
   version       Display wrapper version
 
 Options:
@@ -91,6 +93,9 @@ main() {
       ;;
     logs)
       run_logs "$@"
+      ;;
+    members)
+      run_members "$@"
       ;;
     *)
       log_err "Unknown command: ${cmd}"
