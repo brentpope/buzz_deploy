@@ -17,23 +17,43 @@
     },
     "postgres": {
       "source": "postgres:17-alpine",
-      "runtime": "postgres:17-alpine"
+      "runtime": "postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ]
     },
     "redis": {
       "source": "redis:7-alpine",
-      "runtime": "redis:7-alpine"
+      "runtime": "redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ]
     },
     "minio": {
       "source": "minio/minio:RELEASE.2025-09-07T16-13-09Z",
-      "runtime": "minio/minio:RELEASE.2025-09-07T16-13-09Z"
+      "runtime": "minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ]
     },
     "minio-init": {
       "source": "minio/mc:RELEASE.2025-08-13T08-35-41Z",
-      "runtime": "minio/mc:RELEASE.2025-08-13T08-35-41Z"
+      "runtime": "minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ]
     },
     "caddy": {
       "source": "caddy:2-alpine",
-      "runtime": "caddy:2-alpine"
+      "runtime": "caddy@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ]
     }
   },
   "files": [

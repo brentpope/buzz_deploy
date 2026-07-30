@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/buzz-deploy/common.sh - Common utilities, logging, atomic writes, and locking
+# lib/buzz-deploy/common.sh - Common utilities, logging, atomic writes, locking, and provenance verification
 
 set -euo pipefail
 
@@ -15,9 +15,9 @@ resolve_repo_root() {
   cd -P "$(dirname "$(dirname "$(dirname "${source}")")")" && pwd
 }
 
-REPO_ROOT="$(resolve_repo_root)"
-STATE_DIR="${REPO_ROOT}/.buzz-deploy"
-LOCK_FILE="${STATE_DIR}/operation.lock"
+REPO_ROOT="${REPO_ROOT:-$(resolve_repo_root)}"
+: "${STATE_DIR:=${REPO_ROOT}/.buzz-deploy}"
+: "${LOCK_FILE:=${STATE_DIR}/operation.lock}"
 
 log_info() {
   echo "[INFO] $*"
@@ -39,20 +39,44 @@ die() {
   exit "${code}"
 }
 
-# Ensure .buzz-deploy directory exists with 0700 permissions
+# Ensure .buzz-deploy directory exists with strict 0700 permissions and no symlinks
 ensure_state_dir() {
-  local old_umask
-  old_umask="$(umask)"
-  umask 077
-  if [[ ! -d "${STATE_DIR}" ]]; then
+  if [[ -L "${STATE_DIR}" ]]; then
+    die 4 "State directory '${STATE_DIR}' must not be a symlink."
+  fi
+
+  local current_uid
+  current_uid="$(id -u)"
+
+  if [[ -d "${STATE_DIR}" ]]; then
+    local dir_uid dir_mode
+    dir_uid="$(stat -c "%u" "${STATE_DIR}" 2>/dev/null || stat -f "%u" "${STATE_DIR}")"
+    if [[ "${dir_uid}" != "${current_uid}" && "${current_uid}" != "0" ]]; then
+      die 4 "State directory '${STATE_DIR}' is owned by UID ${dir_uid}, expected UID ${current_uid}."
+    fi
+    chmod 0700 "${STATE_DIR}"
+  else
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
     mkdir -p "${STATE_DIR}"
     chmod 0700 "${STATE_DIR}"
+    umask "${old_umask}"
+  fi
+
+  if [[ -L "${STATE_DIR}/tmp" ]]; then
+    die 4 "State temporary directory '${STATE_DIR}/tmp' must not be a symlink."
   fi
   if [[ ! -d "${STATE_DIR}/tmp" ]]; then
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
     mkdir -p "${STATE_DIR}/tmp"
     chmod 0700 "${STATE_DIR}/tmp"
+    umask "${old_umask}"
+  else
+    chmod 0700 "${STATE_DIR}/tmp"
   fi
-  umask "${old_umask}"
 }
 
 # Atomic file write with mode 0600
@@ -61,7 +85,11 @@ atomic_write() {
   local content="$2"
   local target_dir
   target_dir="$(dirname "${target_path}")"
-  
+
+  if [[ -L "${target_path}" ]]; then
+    die 4 "Target file '${target_path}' must not be a symlink."
+  fi
+
   local old_umask
   old_umask="$(umask)"
   umask 077
@@ -118,7 +146,6 @@ generate_secret_hex() {
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -hex 32
   else
-    # Fallback to /dev/urandom if openssl unavailable in environment
     head -c 32 /dev/urandom | xxd -p | tr -d '\n'
   fi
 }
@@ -129,9 +156,71 @@ is_valid_hex64() {
   [[ "${val}" =~ ^[0-9a-fA-F]{64}$ ]]
 }
 
-# Redact secret patterns from input
+# Redact secret patterns from input stream / text
 redact_secrets() {
   sed -E \
-    -e 's/(POSTGRES_PASSWORD|REDIS_PASSWORD|BUZZ_S3_SECRET_KEY|BUZZ_RELAY_PRIVATE_KEY|BUZZ_GIT_HOOK_HMAC_SECRET)=[^ ]+/\1=[REDACTED]/g' \
-    -e 's/("?[a-zA-Z0-9_]*password"?\s*:\s*)"[^"]+"/\1"[REDACTED]"/g'
+    -e 's/(POSTGRES_PASSWORD|REDIS_PASSWORD|BUZZ_S3_SECRET_KEY|BUZZ_S3_ACCESS_KEY|BUZZ_RELAY_PRIVATE_KEY|BUZZ_GIT_HOOK_HMAC_SECRET|RELAY_OWNER_PUBKEY)=[^ ]+/\1=[REDACTED]/g' \
+    -e 's/("?(POSTGRES_PASSWORD|REDIS_PASSWORD|BUZZ_S3_SECRET_KEY|BUZZ_S3_ACCESS_KEY|BUZZ_RELAY_PRIVATE_KEY|BUZZ_GIT_HOOK_HMAC_SECRET|RELAY_OWNER_PUBKEY|password)"?\s*:\s*)"[^"]+"/\1"[REDACTED]"/g' \
+    -e 's/(-a\s+|--password\s+)[^ ]+/\1[REDACTED]/g'
+}
+
+# Revalidate lock schema, file hashes, and image override digests
+verify_provenance_and_locks() {
+  local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
+  local images_override="${REPO_ROOT}/deploy/overrides/compose.images.yml"
+
+  if [[ ! -f "${lock_file}" ]]; then
+    die 4 "Lock file missing: ${lock_file}"
+  fi
+
+  if [[ ! -f "${images_override}" ]]; then
+    die 4 "Images override missing: ${images_override}"
+  fi
+
+  # Validate file hashes listed in upstream.lock.json
+  local missing_or_bad=0
+  python3 -c '
+import json, hashlib, sys, os
+
+lock_path = "'"${lock_file}"'"
+repo_root = "'"${REPO_ROOT}"'"
+
+with open(lock_path) as f:
+    lock = json.load(f)
+
+if lock.get("schema") != 1:
+    sys.exit(1)
+
+for entry in lock.get("files", []):
+    rel_path = entry.get("destination")
+    expected_hash = entry.get("sha256")
+    full_path = os.path.join(repo_root, rel_path)
+    if not os.path.exists(full_path):
+        sys.exit(2)
+    with open(full_path, "rb") as f:
+        actual_hash = hashlib.sha256(f.read()).hexdigest()
+    if actual_hash != expected_hash:
+        sys.exit(3)
+
+images = lock.get("images", {})
+for svc, details in images.items():
+    runtime = details.get("runtime", "")
+    if "@sha256:" not in runtime:
+        sys.exit(4)
+' || missing_or_bad=$?
+
+  if [[ ${missing_or_bad} -eq 1 ]]; then
+    die 4 "Lock file schema invalid in ${lock_file}"
+  elif [[ ${missing_or_bad} -eq 2 ]]; then
+    die 4 "Missing vendored file specified in ${lock_file}"
+  elif [[ ${missing_or_bad} -eq 3 ]]; then
+    die 4 "File hash mismatch for vendored bundle in ${lock_file}"
+  elif [[ ${missing_or_bad} -eq 4 ]]; then
+    die 4 "Image runtime missing digest pin in ${lock_file}"
+  fi
+
+  # Check compose.images.yml overrides contain digest pins
+  if ! grep -q "@sha256:" "${images_override}"; then
+    die 4 "Images override ${images_override} must contain immutable sha256 digests."
+  fi
 }

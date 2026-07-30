@@ -7,7 +7,7 @@ VERSION="1.0.0"
 
 # Determine repository root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export REPO_ROOT="${SCRIPT_DIR}"
+export REPO_ROOT="${REPO_ROOT:-${SCRIPT_DIR}}"
 
 source "${REPO_ROOT}/lib/buzz-deploy/common.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/env.sh"
@@ -37,6 +37,7 @@ Commands:
   status        Display container status
   logs          Show container logs [relay|postgres|redis|minio|caddy] [--tail N]
   members       Manage relay membership (add|remove|list)
+  migrate       Run database migrations on active deployment
   backup        Create or verify backups (create --output /path | verify /path)
   restore       Restore deployment from backup archive (--confirm-project buzz-prod)
   upgrade       Plan or apply upgrades (plan | apply --backup-dir /path)
@@ -102,6 +103,9 @@ main() {
       ;;
     members)
       run_members "$@"
+      ;;
+    migrate)
+      run_migrate "$@"
       ;;
     backup)
       run_backup "$@"

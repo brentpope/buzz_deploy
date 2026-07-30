@@ -11,8 +11,8 @@ echo "=== Running compose_args unit tests ==="
 
 setup_test_env
 
-# Create fake env file
-ENV_FILE="${SCRIPT_DIR}/deploy/compose/.env"
+# Create fake env file in isolated test repo
+ENV_FILE="${REPO_ROOT}/deploy/compose/.env"
 cat <<'EOF' > "${ENV_FILE}"
 BUZZ_IMAGE=ghcr.io/block/buzz@sha256:38771f4f67150a974001367cafeb648a787cfc38f1d6156d2d021f9295ebf3d6
 EXPOSURE_MODE=local
@@ -56,9 +56,6 @@ ARGS_STR_TLS="${COMPOSE_CMD_ARGS[*]}"
 
 assert_contains "${ARGS_STR_TLS}" "deploy/compose/compose.caddy.yml" "Caddy override file"
 assert_not_contains "${ARGS_STR_TLS}" "compose.local.yml" "Local override must not be present in public-tls mode"
-
-# Cleanup fake env file so we don't leave runtime file in worktree
-rm -f "${ENV_FILE}"
 
 teardown_test_env
 

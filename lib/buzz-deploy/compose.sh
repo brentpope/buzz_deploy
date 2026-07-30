@@ -3,8 +3,12 @@
 
 set -euo pipefail
 
-# Project name (buzz-prod by default, overridable in CI/test seams)
-PROJECT_NAME="${BUZZ_PROJECT_NAME:-buzz-prod}"
+# Project name (fixed to buzz-prod in production; overridable ONLY in test mode)
+if [[ "${BUZZ_TEST_MODE:-0}" == "1" && -n "${BUZZ_PROJECT_NAME:-}" ]]; then
+  PROJECT_NAME="${BUZZ_PROJECT_NAME}"
+else
+  PROJECT_NAME="buzz-prod"
+fi
 
 # Returns array of docker compose file flags in fixed required order
 build_compose_args() {
@@ -14,6 +18,8 @@ build_compose_args() {
   local local_override="${REPO_ROOT}/deploy/overrides/compose.local.yml"
   local caddy_override="${REPO_ROOT}/deploy/compose/compose.caddy.yml"
   local env_file="${REPO_ROOT}/deploy/compose/.env"
+
+  verify_provenance_and_locks
 
   if [[ ! -f "${base_compose}" ]]; then
     die 2 "Base compose file missing: ${base_compose}"
@@ -48,7 +54,7 @@ build_compose_args() {
   fi
 }
 
-# Run docker compose wrapper with prerequisite and version safety checks
+# Run docker compose wrapper with prerequisite, version, and provenance checks
 run_docker_compose() {
   if ! command -v docker >/dev/null 2>&1; then
     die 3 "Docker executable not found on host. Docker Engine & Compose v2.24.4+ are required."
@@ -59,6 +65,8 @@ run_docker_compose() {
   if ! version_ge "${compose_ver}" "2.24.4"; then
     die 3 "Docker Compose version ${compose_ver} is below minimum required 2.24.4"
   fi
+
+  verify_provenance_and_locks
 
   local env_file="${REPO_ROOT}/deploy/compose/.env"
   parse_env_file "${env_file}"

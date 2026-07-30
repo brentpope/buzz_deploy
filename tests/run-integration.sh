@@ -18,13 +18,18 @@ fi
 
 # Set unique test project name seam for CI / disposable isolation
 export BUZZ_PROJECT_NAME="buzz-ci-${GITHUB_RUN_ID:-local}-${RANDOM}"
+export BUZZ_TEST_MODE=1
 
 echo "Using disposable integration project: ${BUZZ_PROJECT_NAME}"
 
-# Cleanup trap for disposable test project
+# Cleanup trap for disposable test project passing full compose file flags
 cleanup_ci_project() {
   echo "Cleaning up integration project ${BUZZ_PROJECT_NAME}..."
-  docker compose -p "${BUZZ_PROJECT_NAME}" down -v 2>/dev/null || true
+  docker compose -p "${BUZZ_PROJECT_NAME}" \
+    -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
+    -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
+    -f "${SCRIPT_DIR}/deploy/overrides/compose.local.yml" \
+    down -v --remove-orphans 2>/dev/null || true
 }
 trap cleanup_ci_project EXIT
 

@@ -30,6 +30,7 @@ run_backup_create() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --output)
+        [[ $# -lt 2 ]] && die 2 "--output requires a path argument"
         output_dir="$2"
         shift 2
         ;;
@@ -43,11 +44,9 @@ run_backup_create() {
     die 2 "--output /absolute/path is required for backup create"
   fi
 
-  # 1. Refuse destination inside repository worktree
-  local abs_output
-  abs_output="$(cd -P "${output_dir}" 2>/dev/null && pwd || echo "${output_dir}")"
-  if [[ "${abs_output}" == "${REPO_ROOT}"* ]]; then
-    die 4 "Backup output directory '${output_dir}' must be outside the repository worktree."
+  # 1. Destination path safety and canonicalization
+  if [[ "${output_dir}" != /* ]]; then
+    die 2 "--output path must be an absolute path starting with '/'"
   fi
 
   if [[ ! -d "${output_dir}" ]]; then
@@ -55,13 +54,34 @@ run_backup_create() {
     chmod 0700 "${output_dir}"
   fi
 
+  local abs_output abs_repo
+  abs_output="$(realpath "${output_dir}")"
+  abs_repo="$(realpath "${REPO_ROOT}")"
+
+  if [[ "${abs_output}" == "${abs_repo}" || "${abs_output}" == "${abs_repo}"/* ]]; then
+    die 4 "Backup output directory '${output_dir}' must be outside the repository worktree."
+  fi
+
+  # 2. Require Docker Engine for backup
+  if ! command -v docker >/dev/null 2>&1; then
+    die 3 "Docker is required to create a verified full data backup. Docker executable not found."
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    die 3 "Docker daemon is not reachable. Cannot perform backup without Docker."
+  fi
+
   acquire_op_lock
+  verify_provenance_and_locks
 
   local env_file="${REPO_ROOT}/deploy/compose/.env"
   if [[ ! -f "${env_file}" ]]; then
     die 4 "Configuration file .env missing; run './buzz-deploy init' before backing up."
   fi
   parse_env_file "${env_file}"
+  validate_env_map
+
+  local mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
+  build_compose_args "${mode}"
 
   local timestamp
   timestamp="$(date -u +"%Y%m%dT%H%M%SZ")"
@@ -76,50 +96,103 @@ run_backup_create() {
 
   log_info "Preparing backup archive ${archive_name}..."
 
-  # Copy configuration and deploy bundle
+  # Copy configuration file .env (never copy untrusted compose files into backup bundle)
   cp "${env_file}" "${stage_dir}/.env"
   chmod 0600 "${stage_dir}/.env"
-  cp -r "${REPO_ROOT}/deploy" "${stage_dir}/deploy"
 
-  # Quiesce application writes if docker is running
+  # Quiesce application writes
   local relay_was_running=0
-  if command -v docker >/dev/null 2>&1; then
-    build_compose_args "${PARSED_ENV[EXPOSURE_MODE]:-local}"
-    if docker compose "${COMPOSE_CMD_ARGS[@]}" ps --services --filter "status=running" 2>/dev/null | grep -q "relay"; then
-      relay_was_running=1
-      log_info "Quiescing application writes (stopping relay/caddy)..."
-      docker compose "${COMPOSE_CMD_ARGS[@]}" stop relay caddy 2>/dev/null || true
+  if docker compose "${COMPOSE_CMD_ARGS[@]}" ps --services --filter "status=running" 2>/dev/null | grep -q "relay"; then
+    relay_was_running=1
+    log_info "Quiescing application writes (stopping relay/caddy)..."
+    if [[ "${mode}" == "public-tls" ]]; then
+      docker compose "${COMPOSE_CMD_ARGS[@]}" stop relay caddy
+    else
+      docker compose "${COMPOSE_CMD_ARGS[@]}" stop relay
     fi
   fi
 
-  # Restore state trap on error
   cleanup_backup_trap() {
-    if [[ ${relay_was_running} -eq 1 ]] && command -v docker >/dev/null 2>&1; then
+    if [[ ${relay_was_running} -eq 1 ]]; then
       log_info "Restoring previous running state..."
-      docker compose "${COMPOSE_CMD_ARGS[@]}" start relay caddy 2>/dev/null || true
+      if [[ "${mode}" == "public-tls" ]]; then
+        docker compose "${COMPOSE_CMD_ARGS[@]}" start relay caddy 2>/dev/null || true
+      else
+        docker compose "${COMPOSE_CMD_ARGS[@]}" start relay 2>/dev/null || true
+      fi
     fi
     rm -rf "${stage_dir}" 2>/dev/null || true
   }
   trap cleanup_backup_trap EXIT
 
-  # Export database / volume sentinels if docker available or write placeholder for static test
-  if command -v docker >/dev/null 2>&1; then
-    log_info "Exporting Postgres logical database..."
-    docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T postgres pg_dump -U "${PARSED_ENV[POSTGRES_USER]:-buzz}" -d "${PARSED_ENV[POSTGRES_DB]:-buzz}" -Fc > "${stage_dir}/data/postgres.dump" 2>/dev/null || true
-
-    log_info "Exporting Redis RDB snapshot..."
-    docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T redis redis-cli -a "${PARSED_ENV[REDIS_PASSWORD]}" SAVE 2>/dev/null || true
+  # Export 1: Postgres logical dump
+  log_info "Exporting Postgres logical database..."
+  local pg_user="${PARSED_ENV[POSTGRES_USER]:-buzz}"
+  local pg_db="${PARSED_ENV[POSTGRES_DB]:-buzz}"
+  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T postgres pg_dump -U "${pg_user}" -d "${pg_db}" -Fc > "${stage_dir}/data/postgres.dump"; then
+    die 5 "Postgres export failed"
+  fi
+  if [[ ! -s "${stage_dir}/data/postgres.dump" ]]; then
+    die 5 "Postgres export produced empty file"
   fi
 
-  # Create manifest.json
+  # Export 2: Redis snapshot (use REDISCLI_AUTH env var to avoid CLI password exposure)
+  log_info "Exporting Redis RDB snapshot..."
+  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T -e REDISCLI_AUTH="${PARSED_ENV[REDIS_PASSWORD]}" redis redis-cli SAVE >/dev/null; then
+    die 5 "Redis SAVE command failed"
+  fi
+  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T redis cat /data/dump.rdb > "${stage_dir}/data/redis.rdb"; then
+    die 5 "Redis RDB export failed"
+  fi
+  if [[ ! -s "${stage_dir}/data/redis.rdb" ]]; then
+    die 5 "Redis RDB export produced empty file"
+  fi
+
+  # Export 3: MinIO volume contents
+  log_info "Exporting MinIO media storage data..."
+  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T minio tar -czf - -C /data . > "${stage_dir}/data/minio.tar.gz"; then
+    die 5 "MinIO data export failed"
+  fi
+  if [[ ! -s "${stage_dir}/data/minio.tar.gz" ]]; then
+    die 5 "MinIO export produced empty archive"
+  fi
+
+  # Export 4: Git repository data
+  log_info "Exporting Git repository storage data..."
+  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T relay tar -czf - -C /data/git . > "${stage_dir}/data/git.tar.gz"; then
+    die 5 "Git data export failed"
+  fi
+  if [[ ! -s "${stage_dir}/data/git.tar.gz" ]]; then
+    die 5 "Git export produced empty archive"
+  fi
+
+  # Export 5: Caddy data volume (if public-tls mode)
+  local has_caddy_backup=false
+  if [[ "${mode}" == "public-tls" ]]; then
+    log_info "Exporting Caddy TLS state data..."
+    if docker compose "${COMPOSE_CMD_ARGS[@]}" ps --services | grep -q "caddy"; then
+      if docker compose "${COMPOSE_CMD_ARGS[@]}" exec -T caddy tar -czf - -C /data . > "${stage_dir}/data/caddy.tar.gz" 2>/dev/null; then
+        has_caddy_backup=true
+      fi
+    fi
+  fi
+
+  # Create manifest.json with store completion status
   cat <<EOF > "${stage_dir}/manifest.json"
 {
   "format_version": 1,
   "created_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
   "project_name": "${PROJECT_NAME:-buzz-prod}",
-  "exposure_mode": "${PARSED_ENV[EXPOSURE_MODE]:-local}",
+  "exposure_mode": "${mode}",
   "upstream_commit": "c9aa55505c544c608ff71648bbfd21b235637f19",
-  "relay_image": "${PARSED_ENV[BUZZ_IMAGE]}"
+  "relay_image": "${PARSED_ENV[BUZZ_IMAGE]}",
+  "components": {
+    "postgres": true,
+    "redis": true,
+    "minio": true,
+    "git": true,
+    "caddy": ${has_caddy_backup}
+  }
 }
 EOF
   chmod 0600 "${stage_dir}/manifest.json"
@@ -161,6 +234,7 @@ run_backup_verify() {
 
   log_info "Verifying backup archive ${archive_path}..."
 
+  ensure_state_dir
   VERIFY_TMPDIR="${STATE_DIR}/tmp/verify-$(date +%s)"
   mkdir -p "${VERIFY_TMPDIR}"
 
@@ -187,5 +261,19 @@ run_backup_verify() {
     sha256sum -c SHA256SUMS >/dev/null
   )
 
-  log_info "Backup archive ${archive_path} checksums and manifest verified successfully."
+  # Verify data stores presence and non-zero size
+  if [[ ! -s "${VERIFY_TMPDIR}/data/postgres.dump" ]]; then
+    die 4 "Corrupt backup: missing or empty postgres.dump"
+  fi
+  if [[ ! -s "${VERIFY_TMPDIR}/data/redis.rdb" ]]; then
+    die 4 "Corrupt backup: missing or empty redis.rdb"
+  fi
+  if [[ ! -s "${VERIFY_TMPDIR}/data/minio.tar.gz" ]]; then
+    die 4 "Corrupt backup: missing or empty minio.tar.gz"
+  fi
+  if [[ ! -s "${VERIFY_TMPDIR}/data/git.tar.gz" ]]; then
+    die 4 "Corrupt backup: missing or empty git.tar.gz"
+  fi
+
+  log_info "Backup archive ${archive_path} checksums, manifest, and data store components verified successfully."
 }

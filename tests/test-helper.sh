@@ -8,6 +8,82 @@ TEST_TMPDIR=""
 setup_test_env() {
   TEST_TMPDIR="$(mktemp -d)"
   export TEST_TMPDIR
+  local repo_src="${SCRIPT_DIR}"
+  local repo_dst="${TEST_TMPDIR}/repo"
+  mkdir -p "${repo_dst}"
+  cp -r "${repo_src}/lib" "${repo_src}/deploy" "${repo_src}/buzz-deploy" "${repo_dst}/"
+  export REPO_ROOT="${repo_dst}"
+  export STATE_DIR="${repo_dst}/.buzz-deploy"
+  export LOCK_FILE="${STATE_DIR}/operation.lock"
+  export BUZZ_TEST_MODE=1
+}
+
+setup_mock_docker() {
+  local bin_dir="${TEST_TMPDIR}/bin"
+  mkdir -p "${bin_dir}"
+  cat <<'MOCK' > "${bin_dir}/docker"
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "info" ]]; then
+  exit 0
+fi
+
+if [[ "${1:-}" == "version" ]]; then
+  echo "24.0.5"
+  exit 0
+fi
+
+if [[ "${1:-}" == "compose" ]]; then
+  shift
+  if [[ "${1:-}" == "version" ]]; then
+    echo "2.24.4"
+    exit 0
+  fi
+  args="$*"
+  if [[ "${args}" == *"ps --services"* ]]; then
+    echo "postgres"
+    echo "redis"
+    echo "minio"
+    echo "relay"
+    exit 0
+  fi
+  if [[ "${args}" == *"exec -T postgres pg_dump"* ]]; then
+    echo "FAKE_POSTGRES_DUMP_DATA"
+    exit 0
+  fi
+  if [[ "${args}" == *"exec -T postgres pg_isready"* ]]; then
+    exit 0
+  fi
+  if [[ "${args}" == *"exec -T postgres pg_restore"* ]]; then
+    cat >/dev/null || true
+    exit 0
+  fi
+  if [[ "${args}" == *"exec -T -e REDISCLI_AUTH="* || "${args}" == *"exec -T redis redis-cli"* ]]; then
+    exit 0
+  fi
+  if [[ "${args}" == *"exec -T redis cat /data/dump.rdb"* ]]; then
+    echo "REDIS_DUMMY_RDB_DATA"
+    exit 0
+  fi
+  if [[ "${args}" == *"tar -xzf"* ]]; then
+    cat >/dev/null || true
+    exit 0
+  fi
+  if [[ "${args}" == *"exec -T minio tar"* || "${args}" == *"exec -T relay tar"* || "${args}" == *"exec -T caddy tar"* ]]; then
+    tar -czf - -C "${TEST_TMPDIR}" repo 2>/dev/null
+    exit 0
+  fi
+  if [[ "${args}" == *"pull"* || "${args}" == *"stop"* || "${args}" == *"start"* || "${args}" == *"down"* || "${args}" == *"up"* || "${args}" == *"cp"* || "${args}" == *"config"* ]]; then
+    exit 0
+  fi
+  exit 0
+fi
+
+exit 0
+MOCK
+  chmod +x "${bin_dir}/docker"
+  export PATH="${bin_dir}:${PATH}"
 }
 
 teardown_test_env() {

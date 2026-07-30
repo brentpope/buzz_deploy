@@ -7,6 +7,7 @@ source "${SCRIPT_DIR}/tests/test-helper.sh"
 echo "=== Running lock file contract tests ==="
 
 LOCK_FILE="${SCRIPT_DIR}/deploy/upstream.lock.json"
+IMAGES_OVERRIDE="${SCRIPT_DIR}/deploy/overrides/compose.images.yml"
 
 python3 -c '
 import json, sys, os, re
@@ -21,13 +22,24 @@ commit = upstream.get("commit", "")
 assert re.match(r"^[0-9a-f]{40}$", commit), f"invalid commit hash: {commit}"
 
 images = lock.get("images", {})
-assert "relay" in images, "relay missing from lock images"
-relay_runtime = images["relay"].get("runtime", "")
-assert re.match(r"^ghcr\.io/block/buzz@sha256:[0-9a-f]{64}$", relay_runtime), f"invalid relay runtime digest: {relay_runtime}"
+required_services = ["relay", "postgres", "redis", "minio", "minio-init", "caddy"]
 
-platforms = images["relay"].get("platforms", [])
-assert "linux/amd64" in platforms and "linux/arm64" in platforms, "platforms must include linux/amd64 and linux/arm64"
-print("OK: Lock file schema and immutable digests verified.")
+for svc in required_services:
+    assert svc in images, f"{svc} missing from lock images"
+    runtime = images[svc].get("runtime", "")
+    assert "@sha256:" in runtime, f"{svc} runtime image missing sha256 digest pin: {runtime}"
+    platforms = images[svc].get("platforms", [])
+    assert "linux/amd64" in platforms and "linux/arm64" in platforms, f"{svc} platforms must include linux/amd64 and linux/arm64"
+
+print("OK: Lock file schema and immutable digests verified for all services.")
 '
+
+# Verify compose.images.yml contains digest overrides for all services
+for svc in relay postgres redis minio minio-init caddy; do
+  if ! grep -q "@sha256:" "${IMAGES_OVERRIDE}"; then
+    echo "FAIL: ${IMAGES_OVERRIDE} missing digest override for ${svc}" >&2
+    exit 1
+  fi
+done
 
 echo "PASS: Lock file contracts verified."

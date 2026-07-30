@@ -8,6 +8,7 @@ REF=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ref)
+      [[ $# -lt 2 ]] && { echo "Error: --ref requires a commit SHA" >&2; exit 2; }
       REF="$2"
       shift 2
       ;;
@@ -33,19 +34,32 @@ UPSTREAM_BASE="https://raw.githubusercontent.com/block/buzz/${REF}/deploy/compos
 
 echo "Refreshing vendored upstream files from commit ${REF}..."
 
-mkdir -p "${SCRIPT_DIR}/deploy/compose"
+TMP_DIR="$(mktemp -d)"
+cleanup_refresh() {
+  rm -rf "${TMP_DIR}" 2>/dev/null || true
+}
+trap cleanup_refresh EXIT
 
-curl -sSL "${UPSTREAM_BASE}/compose.yml" -o "${SCRIPT_DIR}/deploy/compose/compose.yml"
-curl -sSL "${UPSTREAM_BASE}/compose.caddy.yml" -o "${SCRIPT_DIR}/deploy/compose/compose.caddy.yml"
-curl -sSL "${UPSTREAM_BASE}/.env.example" -o "${SCRIPT_DIR}/deploy/compose/.env.example"
-curl -sSL "${UPSTREAM_BASE}/Caddyfile" -o "${SCRIPT_DIR}/deploy/compose/Caddyfile"
-curl -sSL "${UPSTREAM_BASE}/README.md" -o "${SCRIPT_DIR}/deploy/compose/README.upstream.md"
-curl -sSL "${UPSTREAM_BASE}/run.sh" -o "${SCRIPT_DIR}/deploy/compose/run.upstream.sh"
-chmod -x "${SCRIPT_DIR}/deploy/compose/run.upstream.sh"
+# Download files atomically with --fail
+curl --fail -sSL "${UPSTREAM_BASE}/compose.yml" -o "${TMP_DIR}/compose.yml"
+curl --fail -sSL "${UPSTREAM_BASE}/compose.caddy.yml" -o "${TMP_DIR}/compose.caddy.yml"
+curl --fail -sSL "${UPSTREAM_BASE}/.env.example" -o "${TMP_DIR}/.env.example"
+curl --fail -sSL "${UPSTREAM_BASE}/Caddyfile" -o "${TMP_DIR}/Caddyfile"
+curl --fail -sSL "${UPSTREAM_BASE}/README.md" -o "${TMP_DIR}/README.upstream.md"
+curl --fail -sSL "${UPSTREAM_BASE}/run.sh" -o "${TMP_DIR}/run.upstream.sh"
+chmod -x "${TMP_DIR}/run.upstream.sh"
 
-echo "Computing SHA-256 hashes..."
+# Move files into place
+cp "${TMP_DIR}/compose.yml" "${SCRIPT_DIR}/deploy/compose/compose.yml"
+cp "${TMP_DIR}/compose.caddy.yml" "${SCRIPT_DIR}/deploy/compose/compose.caddy.yml"
+cp "${TMP_DIR}/.env.example" "${SCRIPT_DIR}/deploy/compose/.env.example"
+cp "${TMP_DIR}/Caddyfile" "${SCRIPT_DIR}/deploy/compose/Caddyfile"
+cp "${TMP_DIR}/README.upstream.md" "${SCRIPT_DIR}/deploy/compose/README.upstream.md"
+cp "${TMP_DIR}/run.upstream.sh" "${SCRIPT_DIR}/deploy/compose/run.upstream.sh"
+
+echo "Computing SHA-256 hashes and updating provenance lock..."
 python3 -c '
-import json, hashlib, os
+import json, hashlib, os, datetime
 
 repo_dir = "'"${SCRIPT_DIR}"'"
 lock_path = os.path.join(repo_dir, "deploy/upstream.lock.json")
@@ -54,6 +68,7 @@ with open(lock_path) as f:
     lock = json.load(f)
 
 lock["upstream"]["commit"] = "'"${REF}"'"
+lock["upstream"]["reviewed_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 for item in lock["files"]:
     dest = item["destination"]

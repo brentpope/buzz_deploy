@@ -14,6 +14,28 @@ run_init() {
   local accept_public_exposure=0
   local reconfigure=0
 
+  # Check if reconfigure is passed anywhere in args before loading existing config
+  for arg in "$@"; do
+    if [[ "${arg}" == "--reconfigure" ]]; then
+      reconfigure=1
+      break
+    fi
+  done
+
+  local env_file="${REPO_ROOT}/deploy/compose/.env"
+  local state_file="${STATE_DIR}/state.env"
+
+  # Load existing config if reconfiguring
+  if [[ ${reconfigure} -eq 1 && -f "${env_file}" ]]; then
+    parse_env_file "${env_file}"
+    mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
+    owner_pubkey="${PARSED_ENV[RELAY_OWNER_PUBKEY]:-}"
+    http_port="${PARSED_ENV[BUZZ_HTTP_PORT]:-3000}"
+    caddy_http_port="${PARSED_ENV[CADDY_HTTP_PORT]:-80}"
+    caddy_https_port="${PARSED_ENV[CADDY_HTTPS_PORT]:-443}"
+    domain="${PARSED_ENV[BUZZ_DOMAIN]:-}"
+  fi
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --non-interactive)
@@ -21,26 +43,32 @@ run_init() {
         shift
         ;;
       --mode)
+        [[ $# -lt 2 ]] && die 2 "--mode requires a value"
         mode="$2"
         shift 2
         ;;
       --owner-pubkey)
+        [[ $# -lt 2 ]] && die 2 "--owner-pubkey requires a value"
         owner_pubkey="$2"
         shift 2
         ;;
       --http-port)
+        [[ $# -lt 2 ]] && die 2 "--http-port requires a value"
         http_port="$2"
         shift 2
         ;;
       --caddy-http-port)
+        [[ $# -lt 2 ]] && die 2 "--caddy-http-port requires a value"
         caddy_http_port="$2"
         shift 2
         ;;
       --caddy-https-port)
+        [[ $# -lt 2 ]] && die 2 "--caddy-https-port requires a value"
         caddy_https_port="$2"
         shift 2
         ;;
       --domain)
+        [[ $# -lt 2 ]] && die 2 "--domain requires a value"
         domain="$2"
         shift 2
         ;;
@@ -59,9 +87,6 @@ run_init() {
   done
 
   acquire_op_lock
-
-  local env_file="${REPO_ROOT}/deploy/compose/.env"
-  local state_file="${STATE_DIR}/state.env"
 
   if [[ -f "${env_file}" && ${reconfigure} -eq 0 ]]; then
     die 4 "Configuration file ${env_file} already exists. Use 'buzz-deploy reconfigure' to update settings."
@@ -88,16 +113,17 @@ run_init() {
     fi
 
     if [[ "${mode}" == "local" ]]; then
-      read -rp "Local HTTP port [3000]: " input_http_port
+      read -rp "Local HTTP port [${http_port}]: " input_http_port
       [[ -n "${input_http_port}" ]] && http_port="${input_http_port}"
     else
-      read -rp "Public domain FQDN (e.g. buzz.example.com): " domain
-      read -rp "Caddy HTTP port [80]: " input_caddy_http
+      read -rp "Public domain FQDN (e.g. buzz.example.com): " domain_input
+      [[ -n "${domain_input}" ]] && domain="${domain_input}"
+      read -rp "Caddy HTTP port [${caddy_http_port}]: " input_caddy_http
       [[ -n "${input_caddy_http}" ]] && caddy_http_port="${input_caddy_http}"
-      read -rp "Caddy HTTPS port [443]: " input_caddy_https
+      read -rp "Caddy HTTPS port [${caddy_https_port}]: " input_caddy_https
       [[ -n "${input_caddy_https}" ]] && caddy_https_port="${input_caddy_https}"
-      
-      echo "WARNING: public-tls mode will bind host ports 80 and 443 and issue public Let's Encrypt TLS certificates."
+
+      echo "WARNING: public-tls mode will bind host ports and issue public Let's Encrypt TLS certificates."
       read -rp "Do you confirm public network exposure? (yes/no): " confirm_exp
       if [[ "${confirm_exp}" == "yes" || "${confirm_exp}" == "y" ]]; then
         accept_public_exposure=1
@@ -118,6 +144,13 @@ run_init() {
     die 2 "Invalid mode: '${mode}'. Must be 'local' or 'public-tls'"
   fi
 
+  # Port integer checks
+  for p_val in "${http_port}" "${caddy_http_port}" "${caddy_https_port}"; do
+    if ! [[ "${p_val}" =~ ^[0-9]+$ ]] || [[ "${p_val}" -lt 1 || "${p_val}" -gt 65535 ]]; then
+      die 2 "Invalid port '${p_val}': must be an integer between 1 and 65535"
+    fi
+  done
+
   if [[ "${mode}" == "public-tls" ]]; then
     if [[ -z "${domain}" ]]; then
       die 2 "--domain is required for public-tls mode"
@@ -125,12 +158,15 @@ run_init() {
     if [[ "${domain}" == "127.0.0.1" || "${domain}" == "localhost" || "${domain}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
       die 2 "Invalid domain '${domain}': public-tls mode requires a fully qualified domain name (FQDN), not localhost/IP"
     fi
-    if [[ ${accept_public_exposure} -eq 0 ]]; then
+    if ! [[ "${domain}" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
+      die 2 "Invalid domain '${domain}': must be a valid FQDN"
+    fi
+    if [[ ${accept_public_exposure} -eq 0 && ${reconfigure} -eq 0 ]]; then
       die 4 "Public TLS mode requires --accept-public-exposure confirmation"
     fi
   fi
 
-  # Derive stable secret values (or retain existing secrets if reconfiguring)
+  # Derive stable secret values (retain existing secrets if reconfiguring)
   local relay_priv_key=""
   local git_hmac_secret=""
   local postgres_pass=""
@@ -155,7 +191,7 @@ run_init() {
   [[ -z "${minio_access_key}" ]] && minio_access_key="$(generate_secret_hex)"
   [[ -z "${minio_secret_key}" ]] && minio_secret_key="$(generate_secret_hex)"
 
-  # Derived environment variables according to mode
+  # Derived environment variables according to mode and custom ports
   local relay_url=""
   local media_base_url=""
   local media_domain=""
@@ -170,13 +206,19 @@ run_init() {
     cors_origins="http://127.0.0.1:${http_port},http://localhost:${http_port}"
   else
     buzz_domain_val="${domain}"
-    relay_url="wss://${domain}"
-    media_base_url="https://${domain}/media"
+    if [[ "${caddy_https_port}" == "443" ]]; then
+      relay_url="wss://${domain}"
+      media_base_url="https://${domain}/media"
+      cors_origins="https://${domain}"
+    else
+      relay_url="wss://${domain}:${caddy_https_port}"
+      media_base_url="https://${domain}:${caddy_https_port}/media"
+      cors_origins="https://${domain}:${caddy_https_port}"
+    fi
     media_domain="${domain}"
-    cors_origins="https://${domain}"
   fi
 
-  # Build .env content
+  # Build .env content (BUZZ_AUTO_MIGRATE=true on fresh init so stack migrates on startup)
   local env_content
   env_content=$(cat <<EOF
 # Buzz Deploy Environment Configuration
@@ -194,7 +236,7 @@ BUZZ_MEDIA_SERVER_DOMAIN=${media_domain}
 BUZZ_CORS_ORIGINS=${cors_origins}
 BUZZ_REQUIRE_AUTH_TOKEN=true
 BUZZ_REQUIRE_RELAY_MEMBERSHIP=true
-BUZZ_AUTO_MIGRATE=false
+BUZZ_AUTO_MIGRATE=true
 BUZZ_GIT_CONFORMANCE_PROBE=true
 RELAY_OWNER_PUBKEY=${owner_pubkey}
 BUZZ_RELAY_PRIVATE_KEY=${relay_priv_key}

@@ -1,38 +1,53 @@
 #!/usr/bin/env bash
-# lib/buzz-deploy/lifecycle.sh - Container lifecycle commands (up, down, restart, status, logs)
+# lib/buzz-deploy/lifecycle.sh - Container lifecycle commands (up, down, restart, status, logs, migrate)
 
 set -euo pipefail
 
 run_up() {
+  acquire_op_lock
   log_info "Starting Buzz deployment stack..."
   run_docker_compose up -d --wait
   log_info "Stack started successfully."
+  release_op_lock
 }
 
 run_down() {
+  acquire_op_lock
   log_info "Stopping Buzz deployment stack (preserving persistent volumes)..."
   # Crucial safety rule: NEVER add --volumes flag
   run_docker_compose down
   log_info "Stack stopped."
+  release_op_lock
 }
 
 run_restart() {
+  acquire_op_lock
   log_info "Restarting Buzz deployment stack..."
   run_docker_compose restart
   log_info "Stack restarted."
+  release_op_lock
 }
 
 run_status() {
   run_docker_compose ps
 }
 
+run_migrate() {
+  acquire_op_lock
+  log_info "Running database migrations..."
+  run_docker_compose exec -T relay /usr/local/bin/buzz-admin migrate
+  log_info "Migrations applied successfully."
+  release_op_lock
+}
+
 run_logs() {
   local service=""
   local tail_count=""
-  
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --tail)
+        [[ $# -lt 2 ]] && die 2 "--tail requires a count argument"
         tail_count="$2"
         shift 2
         ;;
@@ -49,8 +64,8 @@ run_logs() {
   fi
 
   if [[ -n "${service}" ]]; then
-    run_docker_compose logs "${extra_args[@]}" "${service}"
+    run_docker_compose logs "${extra_args[@]}" "${service}" | redact_secrets
   else
-    run_docker_compose logs "${extra_args[@]}"
+    run_docker_compose logs "${extra_args[@]}" | redact_secrets
   fi
 }

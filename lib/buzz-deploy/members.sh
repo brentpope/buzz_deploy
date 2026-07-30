@@ -6,10 +6,31 @@ set -euo pipefail
 # Validate Nostr pubkey format (64-character hex OR bech32 npub1...)
 is_valid_pubkey_format() {
   local pk="$1"
-  if [[ "${pk}" =~ ^[0-9a-fA-F]{64}$ ]] || [[ "${pk}" =~ ^npub1[0-9a-z]{58}$ ]]; then
+  if [[ "${pk}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    return 0
+  fi
+  # Bech32 npub validation: npub1 + 58 bech32 characters (no 1,b,i,o)
+  if [[ "${pk}" =~ ^npub1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]]; then
     return 0
   fi
   return 1
+}
+
+# Same-second collision guard helper
+guard_same_second_collision() {
+  ensure_state_dir
+  local last_time_file="${STATE_DIR}/last_member_op_timestamp"
+  local now
+  now="$(date +%s)"
+  if [[ -f "${last_time_file}" ]]; then
+    local last_time
+    last_time="$(cat "${last_time_file}" 2>/dev/null || echo "0")"
+    if [[ "${now}" -eq "${last_time}" ]]; then
+      sleep 1
+      now="$(date +%s)"
+    fi
+  fi
+  printf "%s" "${now}" > "${last_time_file}"
 }
 
 run_members() {
@@ -48,6 +69,7 @@ run_members_add() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --role)
+        [[ $# -lt 2 ]] && die 2 "--role requires a value ('member' or 'admin')"
         role="$2"
         shift 2
         ;;
@@ -58,7 +80,7 @@ run_members_add() {
   done
 
   if ! is_valid_pubkey_format "${pubkey}"; then
-    die 2 "Invalid public key format: '${pubkey}'. Must be 64-hex string or npub..."
+    die 2 "Invalid public key format: '${pubkey}'. Must be a 64-hex string or valid npub1... bech32 key."
   fi
 
   if [[ "${role}" != "member" && "${role}" != "admin" ]]; then
@@ -66,8 +88,9 @@ run_members_add() {
   fi
 
   acquire_op_lock
+  guard_same_second_collision
   log_info "Adding member ${pubkey} with role ${role}..."
-  run_docker_compose exec -T relay buzz-admin member add "${pubkey}" --role "${role}"
+  run_docker_compose exec -T relay /usr/local/bin/buzz-admin add-member --pubkey "${pubkey}" --role "${role}"
   log_info "Member added successfully."
   release_op_lock
 }
@@ -81,16 +104,17 @@ run_members_remove() {
   shift
 
   if ! is_valid_pubkey_format "${pubkey}"; then
-    die 2 "Invalid public key format: '${pubkey}'. Must be 64-hex string or npub..."
+    die 2 "Invalid public key format: '${pubkey}'. Must be a 64-hex string or valid npub1... bech32 key."
   fi
 
   acquire_op_lock
+  guard_same_second_collision
   log_info "Removing member ${pubkey}..."
-  run_docker_compose exec -T relay buzz-admin member remove "${pubkey}"
+  run_docker_compose exec -T relay /usr/local/bin/buzz-admin remove-member --pubkey "${pubkey}"
   log_info "Member removed successfully."
   release_op_lock
 }
 
 run_members_list() {
-  run_docker_compose exec -T relay buzz-admin member list
+  run_docker_compose exec -T relay /usr/local/bin/buzz-admin list-members
 }

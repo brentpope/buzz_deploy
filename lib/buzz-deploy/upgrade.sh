@@ -30,6 +30,8 @@ run_upgrade_plan() {
   local repo_lock="${REPO_ROOT}/deploy/upstream.lock.json"
   local active_lock="${STATE_DIR}/active-lock.json"
 
+  verify_provenance_and_locks
+
   if [[ ! -f "${repo_lock}" ]]; then
     die 2 "Repository lock file missing: ${repo_lock}"
   fi
@@ -41,7 +43,8 @@ run_upgrade_plan() {
     return 0
   fi
 
-  python3 -c '
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
 import json, sys
 
 with open("'"${repo_lock}"'") as f:
@@ -64,6 +67,20 @@ if t_commit == a_commit and t_image == a_image:
 else:
     print(f"Plan status: Upgrade available! Commit {a_commit} -> {t_commit}")
 '
+  elif command -v jq >/dev/null 2>&1; then
+    local t_commit a_commit
+    t_commit="$(jq -r '.upstream.commit' "${repo_lock}")"
+    a_commit="$(jq -r '.upstream.commit' "${active_lock}")"
+    echo "Active commit: ${a_commit}"
+    echo "Target commit: ${t_commit}"
+    if [[ "${t_commit}" == "${a_commit}" ]]; then
+      echo "Plan status: Deployment is already up-to-date with current repository lock."
+    else
+      echo "Plan status: Upgrade available! Commit ${a_commit} -> ${t_commit}"
+    fi
+  else
+    die 3 "python3 or jq is required to render upgrade plan."
+  fi
 }
 
 run_upgrade_apply() {
@@ -72,6 +89,7 @@ run_upgrade_apply() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --backup-dir)
+        [[ $# -lt 2 ]] && die 2 "--backup-dir requires a path argument"
         backup_dir="$2"
         shift 2
         ;;
@@ -85,32 +103,59 @@ run_upgrade_apply() {
     die 2 "--backup-dir /absolute/path is required for 'upgrade apply'"
   fi
 
-  acquire_op_lock
+  # Require Docker Engine for upgrade
+  if ! command -v docker >/dev/null 2>&1; then
+    die 3 "Docker is required to execute upgrades. Docker executable not found."
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    die 3 "Docker daemon is not reachable. Cannot perform upgrade without Docker."
+  fi
 
-  log_info "Step 1/4: Executing mandatory pre-upgrade backup..."
+  acquire_op_lock
+  verify_provenance_and_locks
+
+  # Step 1: Mandatory pre-upgrade backup AND verification
+  log_info "Step 1/5: Executing mandatory pre-upgrade backup..."
   run_backup_create --output "${backup_dir}"
 
-  log_info "Step 2/4: Checking target image pins..."
+  local created_archive
+  created_archive="$(ls -1t "${backup_dir}"/buzz-backup-*.tar.gz 2>/dev/null | head -n 1)"
+  if [[ -z "${created_archive}" || ! -f "${created_archive}" ]]; then
+    die 5 "Pre-upgrade backup creation failed: no archive file produced"
+  fi
+
+  log_info "Verifying pre-upgrade backup archive..."
+  if ! run_backup_verify "${created_archive}"; then
+    die 5 "Pre-upgrade backup verification failed. Upgrade aborted."
+  fi
+
+  # Step 2: Check target image pins
+  log_info "Step 2/5: Checking target image pins..."
   local repo_lock="${REPO_ROOT}/deploy/upstream.lock.json"
   local active_lock="${STATE_DIR}/active-lock.json"
 
-  if command -v docker >/dev/null 2>&1; then
-    log_info "Step 3/4: Pulling locked container image digests..."
-    local env_file="${REPO_ROOT}/deploy/compose/.env"
-    parse_env_file "${env_file}"
-    build_compose_args "${PARSED_ENV[EXPOSURE_MODE]:-local}"
-    docker compose "${COMPOSE_CMD_ARGS[@]}" pull 2>/dev/null || true
+  # Step 3: Pull locked container image digests
+  log_info "Step 3/5: Pulling locked container image digests..."
+  local env_file="${REPO_ROOT}/deploy/compose/.env"
+  parse_env_file "${env_file}"
+  validate_env_map
+  build_compose_args "${PARSED_ENV[EXPOSURE_MODE]:-local}"
 
-    log_info "Step 4/4: Starting upgraded containers..."
-    if ! docker compose "${COMPOSE_CMD_ARGS[@]}" up -d --wait; then
-      log_err "Upgrade failed: container readiness check did not pass."
-      log_err "To recover, perform a guarded restore using your pre-upgrade backup."
-      release_op_lock
-      return 1
-    fi
+  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" pull; then
+    die 5 "Upgrade failed: docker compose pull returned non-zero exit status."
   fi
 
-  # Record active lock upon success
+  # Step 4: Start upgraded containers with readiness check
+  log_info "Step 4/5: Starting upgraded containers..."
+  if ! docker compose "${COMPOSE_CMD_ARGS[@]}" up -d --wait; then
+    log_err "Upgrade failed: container readiness check did not pass."
+    log_err "To recover, perform a guarded restore using your pre-upgrade backup: ${created_archive}"
+    release_op_lock
+    return 1
+  fi
+
+  # Step 5: Atomic lock transition upon complete success
+  log_info "Step 5/5: Transitioning active lock..."
   cp "${repo_lock}" "${active_lock}"
   chmod 0600 "${active_lock}"
 

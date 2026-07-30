@@ -8,7 +8,6 @@ echo "=== Running init module unit tests ==="
 
 setup_test_env
 
-# Prepare disposable repo root inside TEST_TMPDIR
 FAKE_REPO="${TEST_TMPDIR}/repo"
 mkdir -p "${FAKE_REPO}/deploy/compose" "${FAKE_REPO}/lib/buzz-deploy" "${FAKE_REPO}/deploy/overrides"
 cp -r "${SCRIPT_DIR}/lib/buzz-deploy/"* "${FAKE_REPO}/lib/buzz-deploy/"
@@ -34,6 +33,12 @@ fi
 MODE="$(stat -c "%a" "${ENV_FILE}" 2>/dev/null || stat -f "%Lp" "${ENV_FILE}")"
 assert_equals "600" "${MODE}" ".env file permissions must be 0600"
 
+# Verify BUZZ_AUTO_MIGRATE=true on fresh init
+if ! grep -q "BUZZ_AUTO_MIGRATE=true" "${ENV_FILE}"; then
+  echo "FAIL: BUZZ_AUTO_MIGRATE=true expected on fresh init" >&2
+  exit 1
+fi
+
 # Verify derived values in .env
 if ! grep -q "EXPOSURE_MODE=local" "${ENV_FILE}"; then
   echo "FAIL: EXPOSURE_MODE=local expected in .env" >&2
@@ -46,22 +51,35 @@ if ! grep -q "RELAY_URL=ws://127.0.0.1:3000" "${ENV_FILE}"; then
 fi
 
 # 2. Re-running init without --reconfigure must be refused (exit code 4)
-assert_status 4 bash -c "cd ${FAKE_REPO} && ./buzz-deploy init --non-interactive --mode local --owner-pubkey ${VALID_PUBKEY}"
+assert_status 4 bash -c "cd ${FAKE_REPO} && REPO_ROOT=${FAKE_REPO} ./buzz-deploy init --non-interactive --mode local --owner-pubkey ${VALID_PUBKEY}"
 
-# 3. Public TLS mode without --accept-public-exposure must fail (exit code 4)
+# 3. Test reconfigure preserves existing non-secret options
+(
+  cd "${FAKE_REPO}"
+  ./buzz-deploy reconfigure --non-interactive --owner-pubkey "${VALID_PUBKEY}"
+)
+if ! grep -q "BUZZ_HTTP_PORT=3000" "${ENV_FILE}"; then
+  echo "FAIL: reconfigure failed to preserve existing BUZZ_HTTP_PORT" >&2
+  exit 1
+fi
+
+# 4. Option missing value under set -u must exit with status 2
+assert_status 2 bash -c "cd ${FAKE_REPO} && REPO_ROOT=${FAKE_REPO} ./buzz-deploy init --non-interactive --owner-pubkey"
+
+# 5. Public TLS mode without --accept-public-exposure must fail (exit code 4)
 FAKE_REPO2="${TEST_TMPDIR}/repo2"
 cp -r "${FAKE_REPO}" "${FAKE_REPO2}"
 rm -f "${FAKE_REPO2}/deploy/compose/.env" "${FAKE_REPO2}/.buzz-deploy/"* 2>/dev/null || true
 
-assert_status 4 bash -c "cd ${FAKE_REPO2} && ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey ${VALID_PUBKEY} --domain buzz.example.com"
+assert_status 4 bash -c "cd ${FAKE_REPO2} && REPO_ROOT=${FAKE_REPO2} ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey ${VALID_PUBKEY} --domain buzz.example.com"
 
-# 4. Public TLS mode with invalid IP domain must fail (exit code 2)
-assert_status 2 bash -c "cd ${FAKE_REPO2} && ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey ${VALID_PUBKEY} --domain 127.0.0.1 --accept-public-exposure"
+# 6. Public TLS mode with invalid IP domain must fail (exit code 2)
+assert_status 2 bash -c "cd ${FAKE_REPO2} && REPO_ROOT=${FAKE_REPO2} ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey ${VALID_PUBKEY} --domain 127.0.0.1 --accept-public-exposure"
 
-# 5. Public TLS mode with valid domain and explicit acceptance succeeds
+# 7. Public TLS mode with valid domain and explicit acceptance succeeds
 (
   cd "${FAKE_REPO2}"
-  ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey "${VALID_PUBKEY}" --domain buzz.example.com --accept-public-exposure
+  REPO_ROOT="${FAKE_REPO2}" ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey "${VALID_PUBKEY}" --domain buzz.example.com --accept-public-exposure
 )
 
 ENV_FILE2="${FAKE_REPO2}/deploy/compose/.env"
