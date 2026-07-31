@@ -3,6 +3,14 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/buzz-deploy/common.sh
+source "${SCRIPT_DIR}/common.sh"
+# shellcheck source=lib/buzz-deploy/compose.sh
+source "${SCRIPT_DIR}/compose.sh"
+# shellcheck source=lib/buzz-deploy/utility_runner.sh
+source "${SCRIPT_DIR}/utility_runner.sh"
+
 run_backup() {
   if [[ $# -eq 0 ]]; then
     die 2 "Usage: ./buzz-deploy backup <create|verify> [options]"
@@ -44,7 +52,6 @@ run_backup_create() {
     die 2 "--output /absolute/path is required for backup create"
   fi
 
-  # 1. Destination path safety and canonicalization
   if [[ "${output_dir}" != /* ]]; then
     die 2 "--output path must be an absolute path starting with '/'"
   fi
@@ -62,7 +69,6 @@ run_backup_create() {
     umask "${old_umask}"
   fi
 
-  # Ownership & permissions check on existing output directory
   local current_uid dir_uid dir_mode
   current_uid="$(id -u)"
   dir_uid="$(stat -c "%u" "${output_dir}" 2>/dev/null || stat -f "%u" "${output_dir}")"
@@ -83,7 +89,6 @@ run_backup_create() {
     die 4 "Backup output directory '${output_dir}' must be outside the repository worktree."
   fi
 
-  # 2. Require Docker Engine for backup
   if ! command -v docker >/dev/null 2>&1; then
     die 3 "Docker is required to create a verified full data backup. Docker executable not found."
   fi
@@ -117,18 +122,15 @@ run_backup_create() {
     die 4 "Temporary backup archive '${tmp_tar}' already exists or is a symlink."
   fi
 
-  # Stage in temporary directory under STATE_DIR
   ensure_state_dir
   local stage_dir="${STATE_DIR}/tmp/backup-stage-${timestamp}"
-  mkdir -p "${stage_dir}/data"
-  chmod 0700 "${stage_dir}" "${stage_dir}/data"
+  mkdir -p "${stage_dir}/metadata" "${stage_dir}/payload" "${stage_dir}/minio_raw"
+  chmod 0700 "${stage_dir}" "${stage_dir}/metadata" "${stage_dir}/payload" "${stage_dir}/minio_raw"
 
   log_info "Preparing backup archive ${archive_name}..."
 
-  # Install recovery handling BEFORE stopping any service
   local relay_was_running=0
   local caddy_was_running=0
-  local backup_failed=0
   local recovery_failed=0
 
   if run_docker_compose ps --services --filter "status=running" 2>/dev/null | grep -q "^relay$"; then
@@ -153,20 +155,24 @@ run_backup_create() {
   }
   trap cleanup_backup_trap EXIT
 
-  # Copy configuration file .env
-  cp "${env_file}" "${stage_dir}/.env"
-  chmod 0600 "${stage_dir}/.env"
+  # Copy current lock to metadata/source-lock.json
+  cp "${REPO_ROOT}/deploy/upstream.lock.json" "${stage_dir}/metadata/source-lock.json"
+  chmod 0600 "${stage_dir}/metadata/source-lock.json"
 
-  # Quiesce application writes (stop relay and caddy)
+  # Copy config.env
+  cp "${env_file}" "${stage_dir}/payload/config.env"
+  chmod 0600 "${stage_dir}/payload/config.env"
+
+  # Quiesce ingress writers (stop relay and caddy)
   if [[ ${relay_was_running} -eq 1 || ${caddy_was_running} -eq 1 ]]; then
     log_info "Quiescing application writes (stopping relay/caddy)..."
     if [[ "${mode}" == "public-tls" ]]; then
       if ! run_docker_compose stop relay caddy; then
-        die 5 "Failed to stop relay and caddy services for backup quiescence."
+        die 4 "Failed to stop relay and caddy services for backup quiescence."
       fi
     else
       if ! run_docker_compose stop relay; then
-        die 5 "Failed to stop relay service for backup quiescence."
+        die 4 "Failed to stop relay service for backup quiescence."
       fi
     fi
   fi
@@ -175,61 +181,132 @@ run_backup_create() {
   log_info "Exporting Postgres logical database..."
   local pg_user="${PARSED_ENV[POSTGRES_USER]:-buzz}"
   local pg_db="${PARSED_ENV[POSTGRES_DB]:-buzz}"
-  if ! run_docker_compose exec -T postgres pg_dump -U "${pg_user}" -d "${pg_db}" -Fc > "${stage_dir}/data/postgres.dump"; then
-    die 5 "Postgres export failed"
+  if ! run_docker_compose exec -T postgres pg_dump -U "${pg_user}" -d "${pg_db}" -Fc --no-owner --no-acl > "${stage_dir}/payload/postgresql.dump"; then
+    die 4 "Postgres export failed"
   fi
-  if [[ ! -s "${stage_dir}/data/postgres.dump" ]]; then
-    die 5 "Postgres export produced empty file"
+  if [[ ! -s "${stage_dir}/payload/postgresql.dump" ]]; then
+    die 4 "Postgres export produced empty file"
   fi
 
   # Export 2: Redis snapshot
   log_info "Exporting Redis RDB snapshot..."
   if ! run_docker_compose exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli SAVE' >/dev/null; then
-    die 5 "Redis SAVE command failed"
-  fi
-  if ! run_docker_compose exec -T redis cat /data/dump.rdb > "${stage_dir}/data/redis.rdb"; then
-    die 5 "Redis RDB export failed"
-  fi
-  if [[ ! -s "${stage_dir}/data/redis.rdb" ]]; then
-    die 5 "Redis RDB export produced empty file"
+    die 4 "Redis SAVE command failed"
   fi
 
-  # Export 3: MinIO volume contents using dedicated helper container with mounted volume
-  log_info "Exporting MinIO media storage data..."
-  if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/minio . > "${stage_dir}/data/minio.tar.gz"; then
-    die 5 "MinIO data export failed"
-  fi
-  if [[ ! -s "${stage_dir}/data/minio.tar.gz" ]]; then
-    die 5 "MinIO export produced empty archive"
+  run_filesystem_utility "${mode}" "${env_file}" "buzz-redis-data" "redis" "ro" "${stage_dir}/payload" "rw" "/target_host" cp /target/volume/dump.rdb /target_host/redis.rdb || die 4 "Failed to copy dump.rdb from Redis volume."
+
+  if [[ ! -s "${stage_dir}/payload/redis.rdb" ]]; then
+    die 4 "Redis RDB export produced empty file"
   fi
 
-  # Export 4: Git repository data using dedicated helper container with mounted volume
+  # Export 3: MinIO objects via MinIO client over network
+  log_info "Exporting MinIO media objects..."
+  local s3_key="${PARSED_ENV[BUZZ_S3_ACCESS_KEY]}"
+  local s3_sec="${PARSED_ENV[BUZZ_S3_SECRET_KEY]}"
+  local s3_bucket="${PARSED_ENV[BUZZ_S3_BUCKET]:-buzz-media}"
+
+  run_minio_utility "${mode}" "${env_file}" "${stage_dir}/minio_raw" sh -c "
+    mc alias set myminio http://minio:9000 '${s3_key}' '${s3_sec}' >/dev/null &&
+    mc mirror myminio/'${s3_bucket}' /staging/
+  " || die 4 "MinIO mc mirror failed."
+
+  # Generate minio-inventory.json and minio.objects.tar
+  python3 - "${stage_dir}/minio_raw" "${stage_dir}/metadata/minio-inventory.json" "${s3_bucket}" << 'EOF'
+import os, json, hashlib, sys
+raw_dir = sys.argv[1]
+inv_path = sys.argv[2]
+bucket = sys.argv[3]
+
+items = []
+total_bytes = 0
+
+for root, dirs, files in os.walk(raw_dir):
+    for f in sorted(files):
+        full = os.path.join(root, f)
+        rel = os.path.relpath(full, raw_dir).replace("\\", "/")
+        sz = os.path.getsize(full)
+        total_bytes += sz
+        with open(full, "rb") as fp:
+            h = hashlib.sha256(fp.read()).hexdigest()
+        items.append({"key": rel, "size_bytes": sz, "sha256": h})
+
+inv = {
+    "bucket": bucket,
+    "versioning": False,
+    "retention": False,
+    "encryption": False,
+    "object_count": len(items),
+    "total_bytes": total_bytes,
+    "objects": items
+}
+
+with open(inv_path, "w") as fp:
+    json.dump(inv, fp, indent=2)
+EOF
+
+  run_filesystem_utility "${mode}" "${env_file}" "buzz-minio-data" "minio" "ro" "${stage_dir}" "rw" "/target_host" sh -c "
+    cd /target_host/minio_raw && tar -cf /target_host/payload/minio.objects.tar .
+  " || die 4 "Failed to create minio.objects.tar."
+
+  rm -rf "${stage_dir}/minio_raw"
+
+  # Export 4: Git repository storage data
   log_info "Exporting Git repository storage data..."
-  if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/git . > "${stage_dir}/data/git.tar.gz"; then
-    die 5 "Git data export failed"
-  fi
-  if [[ ! -s "${stage_dir}/data/git.tar.gz" ]]; then
-    die 5 "Git export produced empty archive"
-  fi
+  run_filesystem_utility "${mode}" "${env_file}" "buzz-git-data" "git" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
+    cd /target/volume && tar -cf /target_host/git.volume.tar .
+  " || die 4 "Git data export failed."
 
-  # Export 5 & 6: Caddy data and config volumes (mandatory in public-tls mode)
-  local has_caddy_backup=false
+  # Generate git-inventory.json
+  python3 - "${stage_dir}/payload/git.volume.tar" "${stage_dir}/metadata/git-inventory.json" << 'EOF'
+import tarfile, json, sys
+tar_path = sys.argv[1]
+out_inv = sys.argv[2]
+
+entries = []
+with tarfile.open(tar_path, "r:*") as t:
+    for m in t.getmembers():
+        entries.append({
+            "name": m.name,
+            "size": m.size,
+            "mode": m.mode,
+            "isdir": m.isdir()
+        })
+
+inv = {
+    "volume_format_version": 1,
+    "entry_count": len(entries),
+    "entries": entries
+}
+with open(out_inv, "w") as fp:
+    json.dump(inv, fp, indent=2)
+EOF
+
+  # Export 5 & 6: Caddy data and config volumes (public-tls mode only)
   if [[ "${mode}" == "public-tls" ]]; then
     log_info "Exporting Caddy TLS state and config data..."
-    if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/caddy-data . > "${stage_dir}/data/caddy_data.tar.gz"; then
-      die 5 "Caddy data volume export failed"
-    fi
-    if ! run_docker_compose run --rm --no-deps helper tar -czf - -C /target/caddy-config . > "${stage_dir}/data/caddy_config.tar.gz"; then
-      die 5 "Caddy config volume export failed"
-    fi
-    if [[ ! -s "${stage_dir}/data/caddy_data.tar.gz" || ! -s "${stage_dir}/data/caddy_config.tar.gz" ]]; then
-      die 5 "Caddy export produced empty archive file"
-    fi
-    has_caddy_backup=true
+    run_filesystem_utility "${mode}" "${env_file}" "buzz-caddy-data" "caddy-data" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
+      cd /target/volume && tar -cf /target_host/caddy-data.volume.tar .
+    " || die 4 "Caddy data volume export failed."
+
+    run_filesystem_utility "${mode}" "${env_file}" "buzz-caddy-config" "caddy-config" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
+      cd /target/volume && tar -cf /target_host/caddy-config.volume.tar .
+    " || die 4 "Caddy config volume export failed."
+
+    # Inventories for caddy
+    cat <<EOF > "${stage_dir}/metadata/caddy-data-inventory.json"
+{ "volume_format_version": 1 }
+EOF
+    cat <<EOF > "${stage_dir}/metadata/caddy-config-inventory.json"
+{ "volume_format_version": 1 }
+EOF
   fi
 
-  # Read dynamic upstream commit SHA from lock file
-  local current_commit=""
+  # Compute source lock sha256
+  local lock_sha
+  lock_sha="$(sha256sum "${REPO_ROOT}/deploy/upstream.lock.json" | awk '{print $1}')"
+
+  local current_commit
   current_commit="$(python3 - "${REPO_ROOT}/deploy/upstream.lock.json" << 'EOF'
 import json, sys
 with open(sys.argv[1]) as f:
@@ -238,57 +315,89 @@ print(d.get("upstream", {}).get("commit", ""))
 EOF
 )"
 
-  if [[ -z "${current_commit}" ]]; then
-    die 4 "Failed to read upstream commit from deploy/upstream.lock.json"
-  fi
+  # Create manifest.json with exact sha256 and size_bytes for all components
+  python3 - "${stage_dir}" "${PROJECT_NAME:-buzz-prod}" "${mode}" "${current_commit}" "${lock_sha}" << 'EOF'
+import os, json, hashlib, sys
 
-  # Create manifest.json with store completion status
-  cat <<EOF > "${stage_dir}/manifest.json"
-{
-  "format_version": 1,
-  "created_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "project_name": "${PROJECT_NAME:-buzz-prod}",
-  "exposure_mode": "${mode}",
-  "upstream_commit": "${current_commit}",
-  "relay_image": "${PARSED_ENV[BUZZ_IMAGE]}",
-  "components": {
-    "postgres": true,
-    "redis": true,
-    "minio": true,
-    "git": true,
-    "caddy_data": ${has_caddy_backup},
-    "caddy_config": ${has_caddy_backup}
-  }
+stage_dir = sys.argv[1]
+proj = sys.argv[2]
+mode = sys.argv[3]
+commit = sys.argv[4]
+lock_sha = sys.argv[5]
+
+lock_path = os.path.join(stage_dir, "metadata/source-lock.json")
+with open(lock_path) as f:
+    lock_data = json.load(f)
+
+rel_components = [
+    "metadata/source-lock.json",
+    "metadata/minio-inventory.json",
+    "metadata/git-inventory.json",
+    "payload/config.env",
+    "payload/postgresql.dump",
+    "payload/redis.rdb",
+    "payload/minio.objects.tar",
+    "payload/git.volume.tar"
+]
+
+if mode == "public-tls":
+    rel_components.extend([
+        "metadata/caddy-data-inventory.json",
+        "metadata/caddy-config-inventory.json",
+        "payload/caddy-data.volume.tar",
+        "payload/caddy-config.volume.tar"
+    ])
+
+components_map = {}
+for rel in rel_components:
+    full_p = os.path.join(stage_dir, rel)
+    sz = os.path.getsize(full_p)
+    with open(full_p, "rb") as fp:
+        h = hashlib.sha256(fp.read()).hexdigest()
+    mtype = "application/json" if rel.endswith(".json") else "application/octet-stream"
+    components_map[rel] = {
+        "media_type": mtype,
+        "size_bytes": sz,
+        "sha256": h
+    }
+
+manifest = {
+    "protocol": "buzz-deploy-backup/v2",
+    "protocol_version": "2.0.0",
+    "created_at": os.popen("date -u +'%Y-%m-%dT%H:%M:%SZ'").read().strip(),
+    "wrapper_version": "1.0.0",
+    "project_name": proj,
+    "exposure_mode": mode,
+    "upstream_commit": commit,
+    "source_lock_sha256": lock_sha,
+    "images": {k: v.get("runtime") for k, v in lock_data.get("images", {}).items()},
+    "utilities": {k: v.get("runtime") for k, v in lock_data.get("utilities", {}).items()},
+    "stores": {
+        "postgresql": {"db": "buzz", "user": "buzz", "major_version": 17, "dump_kind": "custom"},
+        "redis": {"major_version": 7, "format": "rdb"},
+        "minio": {"volume_format_version": 1},
+        "git": {"volume_format_version": 1}
+    },
+    "components": components_map
 }
+
+if mode == "public-tls":
+    manifest["stores"]["caddy"] = {"volume_format_version": 1}
+
+manifest_path = os.path.join(stage_dir, "manifest.json")
+with open(manifest_path, "w") as fp:
+    json.dump(manifest, fp, indent=2)
 EOF
+
   chmod 0600 "${stage_dir}/manifest.json"
 
-  # Generate SHA256SUMS for staged files
-  (
-    cd "${stage_dir}"
-    find . -type f ! -name "SHA256SUMS" | sort | xargs sha256sum > SHA256SUMS
-    chmod 0600 SHA256SUMS
-  )
-
-  # Create temporary archive file exclusively (fail-closed if file exists or is symlink)
-  python3 - "${tmp_tar}" << 'EOF'
-import sys, os
-path = sys.argv[1]
-if os.path.exists(path) or os.path.islink(path):
-    sys.exit(1)
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-os.close(fd)
-EOF
-
-  (
-    cd "${stage_dir}"
-    tar -czf "${tmp_tar}" .
-  )
+  # Use archive_protocol.py to build outer archive
+  python3 "${SCRIPT_DIR}/archive_protocol.py" create --staging-dir "${stage_dir}" --output-archive "${tmp_tar}" || die 4 "Failed to create archive using archive_protocol.py"
 
   # Verify the staged archive BEFORE final publication rename
   log_info "Verifying staged backup archive before publication..."
   if ! run_backup_verify "${tmp_tar}"; then
-    die 5 "Staged backup verification failed. Archive will not be published."
+    die 4 "Staged backup verification failed. Archive will not be published."
   fi
 
   mv -f "${tmp_tar}" "${target_archive}"
@@ -296,94 +405,14 @@ EOF
 
   log_info "Backup created successfully at ${target_archive} (mode 0600)"
 
-  # Remove trap and restore running state
   trap - EXIT
   cleanup_backup_trap
 
   if [[ ${recovery_failed} -eq 1 ]]; then
-    die 5 "Backup succeeded but service recovery failed."
+    die 4 "Backup succeeded but service recovery failed."
   fi
 
   release_op_lock
-}
-
-# Preflight archive members and nested archives for unsafe headers, links, or traversal
-validate_archive_structure_python() {
-  local archive_path="$1"
-  python3 - "${archive_path}" << 'EOF'
-import tarfile, sys, os
-
-archive_path = sys.argv[1]
-
-if not os.path.exists(archive_path) or os.path.islink(archive_path):
-    sys.exit(1)
-
-allowed_outer = {
-    ".",
-    ".env",
-    "manifest.json",
-    "SHA256SUMS",
-    "data",
-    "data/postgres.dump",
-    "data/redis.rdb",
-    "data/minio.tar.gz",
-    "data/git.tar.gz",
-    "data/caddy_data.tar.gz",
-    "data/caddy_config.tar.gz"
-}
-
-seen_members = set()
-
-with tarfile.open(archive_path, "r:*") as tar:
-    for member in tar.getmembers():
-        name = member.name
-        norm = os.path.normpath(name)
-        if norm.startswith("./"):
-            norm = norm[2:]
-
-        if member.issym() or member.islnk() or member.isfifo() or member.isdev() or member.ischr() or member.isblk():
-            sys.exit(2)
-
-        if ".." in name or name.startswith("/") or norm.startswith("/"):
-            sys.exit(3)
-
-        if norm in seen_members:
-            sys.exit(4)
-        seen_members.add(norm)
-
-        if norm not in allowed_outer and not norm.startswith("data/"):
-            sys.exit(5)
-
-sys.exit(0)
-EOF
-}
-
-# Preflight nested inner data archives (minio, git, caddy_data, caddy_config)
-validate_nested_archive_python() {
-  local nested_tar_path="$1"
-  python3 - "${nested_tar_path}" << 'EOF'
-import tarfile, sys, os
-
-nested_path = sys.argv[1]
-
-if not os.path.exists(nested_path) or os.path.islink(nested_path):
-    sys.exit(1)
-
-seen_members = set()
-
-with tarfile.open(nested_path, "r:*") as tar:
-    for member in tar.getmembers():
-        name = member.name
-        if member.issym() or member.islnk() or member.isfifo() or member.isdev() or member.ischr() or member.isblk():
-            sys.exit(2)
-        if ".." in name or name.startswith("/"):
-            sys.exit(3)
-        if name in seen_members:
-            sys.exit(4)
-        seen_members.add(name)
-
-sys.exit(0)
-EOF
 }
 
 run_backup_verify() {
@@ -402,13 +431,6 @@ run_backup_verify() {
 
   log_info "Verifying backup archive ${archive_path}..."
 
-  # Structural preflight check before extraction
-  local struct_code=0
-  validate_archive_structure_python "${archive_path}" || struct_code=$?
-  if [[ ${struct_code} -ne 0 ]]; then
-    die 4 "Unsafe backup archive structure (code ${struct_code}): header/symlink/traversal/duplicate rejected"
-  fi
-
   ensure_state_dir
   local verify_timestamp
   verify_timestamp="$(date +%s%N)"
@@ -423,59 +445,34 @@ run_backup_verify() {
   }
   trap cleanup_verify RETURN
 
-  tar -xzf "${archive_path}" -C "${VERIFY_TMPDIR}"
+  local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
 
-  if [[ ! -f "${VERIFY_TMPDIR}/manifest.json" ]]; then
-    die 4 "Corrupt backup: missing manifest.json in archive"
-  fi
+  # Extract project & mode from manifest in archive to pass to archive_protocol.py validator
+  local proj mode
+  proj="$(python3 - "${archive_path}" << 'EOF'
+import tarfile, json, sys
+with tarfile.open(sys.argv[1], "r:*") as t:
+    m = t.extractfile("manifest.json")
+    d = json.load(m)
+    print(d.get("project_name", ""))
+EOF
+)"
+  mode="$(python3 - "${archive_path}" << 'EOF'
+import tarfile, json, sys
+with tarfile.open(sys.argv[1], "r:*") as t:
+    m = t.extractfile("manifest.json")
+    d = json.load(m)
+    print(d.get("exposure_mode", ""))
+EOF
+)"
 
-  if [[ ! -f "${VERIFY_TMPDIR}/SHA256SUMS" ]]; then
-    die 4 "Corrupt backup: missing SHA256SUMS in archive"
-  fi
-
-  # Check checksums
-  (
-    cd "${VERIFY_TMPDIR}"
-    sha256sum -c SHA256SUMS >/dev/null
-  )
-
-  # Check data store files presence and non-zero size
-  if [[ ! -s "${VERIFY_TMPDIR}/data/postgres.dump" ]]; then
-    die 4 "Corrupt backup: missing or empty postgres.dump"
-  fi
-  if [[ ! -s "${VERIFY_TMPDIR}/data/redis.rdb" ]]; then
-    die 4 "Corrupt backup: missing or empty redis.rdb"
-  fi
-  if [[ ! -s "${VERIFY_TMPDIR}/data/minio.tar.gz" ]]; then
-    die 4 "Corrupt backup: missing or empty minio.tar.gz"
-  fi
-  if [[ ! -s "${VERIFY_TMPDIR}/data/git.tar.gz" ]]; then
-    die 4 "Corrupt backup: missing or empty git.tar.gz"
-  fi
-
-  # Check Postgres dump header magic (PGDMP)
-  local pg_header
-  pg_header="$(head -c 5 "${VERIFY_TMPDIR}/data/postgres.dump" 2>/dev/null || echo "")"
-  if [[ "${pg_header}" != "PGDMP" ]]; then
-    die 4 "Corrupt backup: postgres.dump does not have valid Postgres custom dump header"
-  fi
-
-  # Check Redis RDB header magic (REDIS)
-  local redis_header
-  redis_header="$(head -c 5 "${VERIFY_TMPDIR}/data/redis.rdb" 2>/dev/null || echo "")"
-  if [[ "${redis_header}" != "REDIS" ]]; then
-    die 4 "Corrupt backup: redis.rdb does not have valid Redis RDB header"
-  fi
-
-  # Validate nested inner archives
-  validate_nested_archive_python "${VERIFY_TMPDIR}/data/minio.tar.gz" || die 4 "Corrupt or unsafe nested archive minio.tar.gz"
-  validate_nested_archive_python "${VERIFY_TMPDIR}/data/git.tar.gz" || die 4 "Corrupt or unsafe nested archive git.tar.gz"
-
-  if [[ -f "${VERIFY_TMPDIR}/data/caddy_data.tar.gz" ]]; then
-    validate_nested_archive_python "${VERIFY_TMPDIR}/data/caddy_data.tar.gz" || die 4 "Corrupt or unsafe nested archive caddy_data.tar.gz"
-  fi
-  if [[ -f "${VERIFY_TMPDIR}/data/caddy_config.tar.gz" ]]; then
-    validate_nested_archive_python "${VERIFY_TMPDIR}/data/caddy_config.tar.gz" || die 4 "Corrupt or unsafe nested archive caddy_config.tar.gz"
+  if ! python3 "${SCRIPT_DIR}/archive_protocol.py" validate \
+    --archive "${archive_path}" \
+    --staging-dir "${VERIFY_TMPDIR}" \
+    --expected-project "${proj:-${PROJECT_NAME:-buzz-prod}}" \
+    --expected-mode "${mode:-local}" \
+    --lock-file "${lock_file}"; then
+    die 4 "Backup verification failed for ${archive_path}"
   fi
 
   log_info "Backup archive ${archive_path} checksums, manifest, and data store components verified successfully."

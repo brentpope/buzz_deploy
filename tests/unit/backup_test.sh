@@ -20,8 +20,7 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   ./buzz-deploy init --non-interactive --mode local --owner-pubkey "${VALID_PUBKEY}"
 )
 
-# 2. Test Docker prerequisite failure when Docker absent (exit code 3)
-assert_status 3 bash -c "cd ${FAKE_REPO} && ./buzz-deploy backup create --output ${OUT_DIR}"
+( hide_docker && assert_status 3 bash -c "cd ${FAKE_REPO} && ./buzz-deploy backup create --output ${OUT_DIR}" )
 
 # Set up mock docker for remaining static tests
 setup_mock_docker
