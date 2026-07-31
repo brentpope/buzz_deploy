@@ -121,17 +121,6 @@ services:
     networks:
       - buzz-net
 
-  helper:
-    image: alpine:3.20.3
-    entrypoint: ["/bin/sh"]
-    volumes:
-      - buzz-postgres-data:/target/postgres
-      - buzz-redis-data:/target/redis
-      - buzz-minio-data:/target/minio
-      - buzz-git-data:/target/git
-    networks:
-      - buzz-net
-
 volumes:
   buzz-postgres-data:
     labels:

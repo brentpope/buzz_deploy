@@ -20,11 +20,6 @@ services:
     networks:
       - buzz-net
 
-  helper:
-    volumes:
-      - buzz-caddy-data:/target/caddy-data
-      - buzz-caddy-config:/target/caddy-config
-
 volumes:
   buzz-caddy-data:
     labels:

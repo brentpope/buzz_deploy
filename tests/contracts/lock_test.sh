@@ -16,14 +16,14 @@ import json, sys, os, re
 with open("'"${LOCK_FILE}"'") as f:
     lock = json.load(f)
 
-assert lock.get("schema") == 1, "schema must be 1"
+assert lock.get("schema") == 2, "schema must be 2"
 upstream = lock.get("upstream", {})
 assert upstream.get("repository") == "https://github.com/block/buzz", "upstream repository mismatch"
 commit = upstream.get("commit", "")
 assert re.match(r"^[0-9a-f]{40}$", commit), f"invalid commit hash: {commit}"
 
 images = lock.get("images", {})
-required_services = ["relay", "postgres", "redis", "minio", "minio-init", "caddy", "helper"]
+required_services = ["relay", "postgres", "redis", "minio", "minio-init", "caddy"]
 
 for svc in required_services:
     assert svc in images, f"{svc} missing from lock images"
@@ -32,24 +32,29 @@ for svc in required_services:
     platforms = images[svc].get("platforms", [])
     assert "linux/amd64" in platforms and "linux/arm64" in platforms, f"{svc} platforms must include linux/amd64 and linux/arm64"
 
-print("OK: Lock file schema and immutable digests verified for all services.")
+utilities = lock.get("utilities", {})
+for ut_key in ["filesystem", "minio_client"]:
+    assert ut_key in utilities, f"utility {ut_key} missing from lock utilities"
+    runtime = utilities[ut_key].get("runtime", "")
+    assert "@sha256:" in runtime, f"{ut_key} runtime missing digest: {runtime}"
+    platforms = utilities[ut_key].get("platforms", [])
+    assert "linux/amd64" in platforms and "linux/arm64" in platforms
+
+print("OK: Lock file schema, Compose services, and utility digest pins verified.")
 '
 
-# Verify compose.images.yml contains digest overrides for base services
-for svc in relay postgres redis minio minio-init helper; do
+for svc in relay postgres redis minio minio-init; do
   if ! grep -q "@sha256:" "${IMAGES_OVERRIDE}"; then
     echo "FAIL: ${IMAGES_OVERRIDE} missing digest override for ${svc}" >&2
     exit 1
   fi
 done
 
-# Ensure caddy is not in compose.images.yml to prevent unintended caddy container in local mode
-if grep -q "caddy:" "${IMAGES_OVERRIDE}"; then
-  echo "FAIL: ${IMAGES_OVERRIDE} must not define caddy service in local topology" >&2
+if grep -q "helper:" "${IMAGES_OVERRIDE}" || grep -q "caddy:" "${IMAGES_OVERRIDE}"; then
+  echo "FAIL: ${IMAGES_OVERRIDE} must not define helper or caddy" >&2
   exit 1
 fi
 
-# Verify compose.caddy.images.yml contains digest override for caddy
 if ! grep -q "@sha256:" "${CADDY_IMAGES_OVERRIDE}"; then
   echo "FAIL: ${CADDY_IMAGES_OVERRIDE} missing digest override for caddy" >&2
   exit 1

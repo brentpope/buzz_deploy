@@ -203,7 +203,7 @@ verify_provenance_and_locks() {
 
   # Validate lock schema, file hashes, exact service membership, and image overrides
   local check_result=0
-  python3 - "${lock_file}" "${REPO_ROOT}" "${images_override}" "${caddy_images_override}" "${local_override}" << 'EOF' || check_result=$?
+  python3 - "${lock_file}" "${REPO_ROOT}" "${images_override}" "${caddy_images_override}" "${local_override}" << 'EOF'
 import json, hashlib, sys, os, re
 
 lock_path = sys.argv[1]
@@ -215,7 +215,7 @@ local_ov_path = sys.argv[5]
 with open(lock_path) as f:
     lock = json.load(f)
 
-if lock.get("schema") != 1:
+if lock.get("schema") != 2:
     sys.exit(1)
 
 expected_files = {
@@ -224,8 +224,7 @@ expected_files = {
     "deploy/compose/README.upstream.md",
     "deploy/compose/compose.caddy.yml",
     "deploy/compose/compose.yml",
-    "deploy/compose/run.upstream.sh",
-    "deploy/overrides/compose.local.yml"
+    "deploy/compose/run.upstream.sh"
 }
 
 files_in_lock = set()
@@ -244,7 +243,7 @@ for entry in lock.get("files", []):
 if files_in_lock != expected_files:
     sys.exit(1)
 
-expected_services = {"relay", "postgres", "redis", "minio", "minio-init", "caddy", "helper"}
+expected_services = {"relay", "postgres", "redis", "minio", "minio-init", "caddy"}
 images = lock.get("images", {})
 if set(images.keys()) != expected_services:
     sys.exit(1)
@@ -254,6 +253,17 @@ for svc, details in images.items():
     runtime = details.get("runtime", "")
     platforms = details.get("platforms", [])
     if not source or not runtime or not re.search(r"@sha256:[0-9a-f]{64}$", runtime):
+        sys.exit(4)
+    if "linux/amd64" not in platforms or "linux/arm64" not in platforms:
+        sys.exit(4)
+
+utilities = lock.get("utilities", {})
+if "filesystem" not in utilities or "minio_client" not in utilities:
+    sys.exit(4)
+for ut_name, details in utilities.items():
+    runtime = details.get("runtime", "")
+    platforms = details.get("platforms", [])
+    if not runtime or not re.search(r"@sha256:[0-9a-f]{64}$", runtime):
         sys.exit(4)
     if "linux/amd64" not in platforms or "linux/arm64" not in platforms:
         sys.exit(4)
@@ -277,11 +287,11 @@ def parse_simple_yaml(path):
 base_ov = parse_simple_yaml(images_ov_path)
 caddy_ov = parse_simple_yaml(caddy_ov_path)
 
-base_expected = {"relay", "postgres", "redis", "minio", "minio-init", "helper"}
+base_expected = {"relay", "postgres", "redis", "minio", "minio-init"}
 if set(base_ov.keys()) != base_expected:
     sys.exit(5)
 
-if "caddy" in base_ov:
+if "caddy" in base_ov or "helper" in base_ov:
     sys.exit(5)
 
 if set(caddy_ov.keys()) != {"caddy"}:
@@ -309,5 +319,7 @@ EOF
     die 4 "Image override files schema membership invalid"
   elif [[ ${check_result} -eq 6 ]]; then
     die 4 "Image override value does not match lock runtime pin"
+  elif [[ ${check_result} -ne 0 ]]; then
+    die 4 "Provenance verification failed with status ${check_result}"
   fi
 }
