@@ -58,6 +58,24 @@ assert_contains "${ARGS_STR_TLS}" "deploy/compose/compose.caddy.yml" "Caddy over
 assert_contains "${ARGS_STR_TLS}" "deploy/overrides/compose.caddy.images.yml" "Caddy images override file"
 assert_not_contains "${ARGS_STR_TLS}" "compose.local.yml" "Local override must not be present in public-tls mode"
 
+# 3. Platform contract derivation and override validation
+HOST_ARCH="$(uname -m)"
+if [[ "${HOST_ARCH}" == "x86_64" || "${HOST_ARCH}" == "amd64" ]]; then
+  EXPECTED_NATIVE="linux/amd64"
+elif [[ "${HOST_ARCH}" == "aarch64" || "${HOST_ARCH}" == "arm64" ]]; then
+  EXPECTED_NATIVE="linux/arm64"
+fi
+
+DERIVED_PLATFORM="$(get_docker_platform)"
+assert_equals "${EXPECTED_NATIVE}" "${DERIVED_PLATFORM}" "Native platform derivation for ${HOST_ARCH}"
+
+# Test valid overrides
+BUZZ_DOCKER_PLATFORM="linux/amd64" assert_equals "linux/amd64" "$(BUZZ_DOCKER_PLATFORM=linux/amd64 get_docker_platform)" "Valid amd64 override"
+BUZZ_DOCKER_PLATFORM="linux/arm64" assert_equals "linux/arm64" "$(BUZZ_DOCKER_PLATFORM=linux/arm64 get_docker_platform)" "Valid arm64 override"
+
+# Test invalid override rejection (must exit status 4)
+assert_status 4 bash -c "source '${SCRIPT_DIR}/lib/buzz-deploy/common.sh'; BUZZ_DOCKER_PLATFORM=invalid_platform get_docker_platform"
+
 teardown_test_env
 
-echo "PASS: Compose args unit tests verified."
+echo "PASS: Compose args and platform contract unit tests verified."

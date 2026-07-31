@@ -13,11 +13,18 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 3
 fi
 
+export BUZZ_DOCKER_PLATFORM=linux/arm64
+export DOCKER_DEFAULT_PLATFORM=linux/arm64
+
 LOCK_FILE="${SCRIPT_DIR}/deploy/upstream.lock.json"
 
 # 1. Verify arm64 manifest & run arm64 probes for all locked images
 python3 - "${LOCK_FILE}" << 'EOF'
-import json, subprocess, sys
+import json, subprocess, sys, os
+
+env = os.environ.copy()
+env["DOCKER_DEFAULT_PLATFORM"] = "linux/arm64"
+env["BUZZ_DOCKER_PLATFORM"] = "linux/arm64"
 
 lock_file = sys.argv[1]
 with open(lock_file) as f:
@@ -55,12 +62,19 @@ for name, details in all_items.items():
     else:
         cmd = ["docker", "run", "--rm", "--platform", "linux/arm64", rt, "echo", "arm64_ok"]
 
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if res.returncode != 0:
         print(f"FAIL: arm64 probe failed for {name}: {res.stderr}")
         sys.exit(1)
 
 print("OK: All locked runtime & utility images executed under arm64 QEMU successfully.")
+
+# Clean up local arm64 image cache references so they do not contaminate native host integration tests
+for name, details in all_items.items():
+    rt = details.get("runtime")
+    if rt:
+        subprocess.run(["docker", "image", "rm", "-f", rt], capture_output=True)
+
 EOF
 
 # 2. Render arm64 Compose topology
@@ -78,22 +92,15 @@ RELAY_OWNER_PUBKEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 BUZZ_HTTP_PORT=3000
 EOF
 
-CREATED_ENV=0
-if [[ ! -f "${SCRIPT_DIR}/deploy/compose/.env" ]]; then
-  cp "${TMP_ENV}" "${SCRIPT_DIR}/deploy/compose/.env"
-  CREATED_ENV=1
-fi
-
-DOCKER_DEFAULT_PLATFORM=linux/arm64 docker compose -p test-arm64 --env-file "${TMP_ENV}" \
+DOCKER_DEFAULT_PLATFORM=linux/arm64 BUZZ_DOCKER_PLATFORM=linux/arm64 docker compose -p test-arm64 --env-file "${TMP_ENV}" \
   -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
   -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
   -f "${SCRIPT_DIR}/deploy/overrides/compose.local.yml" \
   config --quiet
 
-if [[ ${CREATED_ENV} -eq 1 ]]; then
-  rm -f "${SCRIPT_DIR}/deploy/compose/.env"
-fi
-
 rm -f "${TMP_ENV}"
 
-echo "PASS: QEMU arm64 container execution and topology render verified successfully."
+# Clean up test-arm64 project resources if any were created
+docker compose -p test-arm64 down --remove-orphans 2>/dev/null || true
+
+echo "PASS: QEMU arm64 container execution probes and topology render verified (gate check only; full stack execution tested on native platform)."

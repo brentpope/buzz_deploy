@@ -79,6 +79,9 @@ run_docker_compose() {
 
   build_compose_args "${mode}" "${env_file}"
 
+  local platform
+  platform="$(get_docker_platform)"
+
   env -i \
     PATH="${PATH}" \
     HOME="${HOME:-}" \
@@ -89,6 +92,8 @@ run_docker_compose() {
     DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
     DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+    DOCKER_DEFAULT_PLATFORM="${platform}" \
+    BUZZ_DOCKER_PLATFORM="${platform}" \
     BUZZ_TEST_MODE="${BUZZ_TEST_MODE:-0}" \
     BUZZ_PROJECT_NAME="${BUZZ_PROJECT_NAME:-}" \
     BUZZ_COMPOSE_ENV_FILE="${BUZZ_COMPOSE_ENV_FILE:-}" \

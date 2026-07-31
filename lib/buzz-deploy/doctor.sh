@@ -147,11 +147,15 @@ run_doctor() {
       fi
     fi
 
+    local platform
+    platform="$(get_docker_platform)"
+    log_info "Docker Platform Contract: ${platform} (OK)"
+
     # Probe filesystem utility image & capability contract
     log_info "Probing filesystem utility container capabilities..."
     local fs_util_img
     fs_util_img="$(get_utility_image_digest "filesystem")"
-    if docker run --rm --read-only --network none "${fs_util_img}" sh -c "tar --version && echo test | sha256sum" >/dev/null 2>&1; then
+    if docker run --rm --platform "${platform}" --read-only --network none "${fs_util_img}" sh -c "tar --version && echo test | sha256sum" >/dev/null 2>&1; then
       log_info "Filesystem utility container image probed successfully (${fs_util_img[:30]}...) (OK)"
     else
       log_err "Filesystem utility container capability probe failed for ${fs_util_img}"
@@ -162,7 +166,7 @@ run_doctor() {
     log_info "Probing MinIO client utility container..."
     local minio_util_img
     minio_util_img="$(get_utility_image_digest "minio_client")"
-    if docker run --rm --read-only "${minio_util_img}" mc --version >/dev/null 2>&1; then
+    if docker run --rm --platform "${platform}" --read-only "${minio_util_img}" mc --version >/dev/null 2>&1; then
       log_info "MinIO client utility container probed successfully (${minio_util_img[:30]}...) (OK)"
     else
       log_err "MinIO client utility container probe failed for ${minio_util_img}"

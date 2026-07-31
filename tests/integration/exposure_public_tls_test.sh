@@ -17,13 +17,63 @@ TEST_WORKDIR="$(mktemp -d)"
 
 cleanup_docker_resources() {
   echo "[CLEANUP] Tearing down disposable project ${DISPOSABLE_PROJECT}..."
+  if [[ "${DISPOSABLE_PROJECT}" == "buzz-prod" ]]; then
+    echo "[ERROR] Refusing cleanup for protected project 'buzz-prod'" >&2
+    return 1
+  fi
+
   if command -v docker >/dev/null 2>&1; then
-    docker compose -p "${DISPOSABLE_PROJECT}" \
-      -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
-      -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
-      -f "${SCRIPT_DIR}/deploy/compose/compose.caddy.yml" \
-      -f "${SCRIPT_DIR}/deploy/overrides/compose.caddy.images.yml" \
-      down -v --remove-orphans 2>/dev/null || true
+    local native_platform="linux/amd64"
+    if [[ -f "${SCRIPT_DIR}/lib/buzz-deploy/common.sh" ]]; then
+      # shellcheck source=lib/buzz-deploy/common.sh
+      source "${SCRIPT_DIR}/lib/buzz-deploy/common.sh" 2>/dev/null || true
+      if command -v get_docker_platform >/dev/null 2>&1; then
+        native_platform="$(get_docker_platform 2>/dev/null || echo "linux/amd64")"
+      fi
+    fi
+
+    if [[ -d "${TEST_WORKDIR}" && -f "${TEST_WORKDIR}/deploy/compose/.env" ]]; then
+      local mode
+      mode="$(grep '^EXPOSURE_MODE=' "${TEST_WORKDIR}/deploy/compose/.env" | cut -d= -f2 || echo "public-tls")"
+      local compose_flags=(
+        "-p" "${DISPOSABLE_PROJECT}"
+        "--env-file" "${TEST_WORKDIR}/deploy/compose/.env"
+        "-f" "${TEST_WORKDIR}/deploy/compose/compose.yml"
+        "-f" "${TEST_WORKDIR}/deploy/overrides/compose.images.yml"
+      )
+      if [[ "${mode}" == "public-tls" ]]; then
+        compose_flags+=(
+          "-f" "${TEST_WORKDIR}/deploy/compose/compose.caddy.yml"
+          "-f" "${TEST_WORKDIR}/deploy/overrides/compose.caddy.images.yml"
+        )
+      else
+        compose_flags+=(
+          "-f" "${TEST_WORKDIR}/deploy/overrides/compose.local.yml"
+        )
+      fi
+
+      DOCKER_DEFAULT_PLATFORM="${native_platform}" BUZZ_DOCKER_PLATFORM="${native_platform}" \
+        docker compose "${compose_flags[@]}" down -v --remove-orphans || echo "[WARN] Compose down returned non-zero during cleanup" >&2
+    fi
+
+    local rem_c rem_v rem_n
+    rem_c="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
+    if [[ -n "${rem_c}" ]]; then
+      echo "[CLEANUP] Removing residual containers for ${DISPOSABLE_PROJECT}: ${rem_c}" >&2
+      docker rm -f ${rem_c} || true
+    fi
+
+    rem_v="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
+    if [[ -n "${rem_v}" ]]; then
+      echo "[CLEANUP] Removing residual volumes for ${DISPOSABLE_PROJECT}: ${rem_v}" >&2
+      docker volume rm -f ${rem_v} || true
+    fi
+
+    rem_n="$(docker network ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
+    if [[ -n "${rem_n}" ]]; then
+      echo "[CLEANUP] Removing residual networks for ${DISPOSABLE_PROJECT}: ${rem_n}" >&2
+      docker network rm ${rem_n} || true
+    fi
   fi
   rm -rf "${TEST_WORKDIR}" 2>/dev/null || true
 }
@@ -81,7 +131,7 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
   fi
 
   log_info "4. Reconfiguring stack to local mode..."
-  ./buzz-deploy reconfigure --mode local
+  ./buzz-deploy reconfigure --non-interactive --mode local
   ./buzz-deploy restart
 
   # Assert Caddy container is removed
@@ -98,11 +148,15 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
 )
 
 # Assert no residual resources remain
-REMAINING_CONTAINERS="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}")"
-REMAINING_VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}")"
+REMAINING_CONTAINERS="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
+REMAINING_VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
+REMAINING_NETWORKS="$(docker network ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
 
-if [[ -n "${REMAINING_CONTAINERS}" || -n "${REMAINING_VOLUMES}" ]]; then
+if [[ -n "${REMAINING_CONTAINERS}" || -n "${REMAINING_VOLUMES}" || -n "${REMAINING_NETWORKS}" ]]; then
   echo "FAIL: Residual Docker resources found for project ${DISPOSABLE_PROJECT}" >&2
+  [[ -n "${REMAINING_CONTAINERS}" ]] && echo "  Containers: ${REMAINING_CONTAINERS}" >&2
+  [[ -n "${REMAINING_VOLUMES}" ]] && echo "  Volumes: ${REMAINING_VOLUMES}" >&2
+  [[ -n "${REMAINING_NETWORKS}" ]] && echo "  Networks: ${REMAINING_NETWORKS}" >&2
   exit 1
 fi
 

@@ -42,6 +42,9 @@ resolve_compose_config_json() {
 
   build_compose_args "${mode}" "${env_file}"
 
+  local platform
+  platform="$(get_docker_platform)"
+
   local json_out
   json_out="$(env -i \
     PATH="${PATH}" \
@@ -53,6 +56,8 @@ resolve_compose_config_json() {
     DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
     DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+    DOCKER_DEFAULT_PLATFORM="${platform}" \
+    BUZZ_DOCKER_PLATFORM="${platform}" \
     BUZZ_TEST_MODE="${BUZZ_TEST_MODE:-0}" \
     BUZZ_PROJECT_NAME="${BUZZ_PROJECT_NAME:-}" \
     BUZZ_COMPOSE_ENV_FILE="${BUZZ_COMPOSE_ENV_FILE:-}" \
@@ -179,6 +184,9 @@ run_filesystem_utility() {
   inspect_managed_volume "${physical_vol_name}" "${expected_label_val}"
   validate_staging_mount_path "${host_dir}"
 
+  local platform
+  platform="$(get_docker_platform)"
+
   env -i \
     PATH="${PATH}" \
     HOME="${HOME:-}" \
@@ -189,7 +197,10 @@ run_filesystem_utility() {
     DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
     DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+    DOCKER_DEFAULT_PLATFORM="${platform}" \
+    BUZZ_DOCKER_PLATFORM="${platform}" \
     docker run --rm \
+      --platform "${platform}" \
       --read-only \
       --security-opt no-new-privileges:true \
       --network none \
@@ -214,6 +225,9 @@ run_minio_utility() {
 
   validate_staging_mount_path "${host_dir}"
 
+  local platform
+  platform="$(get_docker_platform)"
+
   env -i \
     PATH="${PATH}" \
     HOME="${HOME:-}" \
@@ -224,7 +238,10 @@ run_minio_utility() {
     DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
     DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+    DOCKER_DEFAULT_PLATFORM="${platform}" \
+    BUZZ_DOCKER_PLATFORM="${platform}" \
     docker run --rm \
+      --platform "${platform}" \
       --read-only \
       --security-opt no-new-privileges:true \
       --network "${physical_net_name}" \

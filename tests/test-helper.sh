@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Common Test Helpers for buzz_deploy static tests
+# Common Test Helpers for buzz_deploy static & integration tests
+
+if [[ -n "${SCRIPT_DIR:-}" && -f "${SCRIPT_DIR}/lib/buzz-deploy/common.sh" ]]; then
+  # shellcheck source=lib/buzz-deploy/common.sh
+  source "${SCRIPT_DIR}/lib/buzz-deploy/common.sh"
+fi
 
 TEST_TMPDIR=""
 

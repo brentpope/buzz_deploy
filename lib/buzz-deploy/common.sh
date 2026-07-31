@@ -23,6 +23,32 @@ log_info() {
   echo "[INFO] $*"
 }
 
+# Derive wrapper-owned native Docker platform contract (linux/amd64 or linux/arm64)
+get_docker_platform() {
+  local override="${BUZZ_DOCKER_PLATFORM:-${DOCKER_DEFAULT_PLATFORM:-}}"
+  if [[ -n "${override}" ]]; then
+    if [[ "${override}" != "linux/amd64" && "${override}" != "linux/arm64" ]]; then
+      die 4 "Unsupported or malformed Docker platform override '${override}'. Allowed platforms: linux/amd64, linux/arm64."
+    fi
+    echo "${override}"
+    return 0
+  fi
+
+  local host_arch
+  host_arch="$(uname -m)"
+  case "${host_arch}" in
+    x86_64|amd64)
+      echo "linux/amd64"
+      ;;
+    aarch64|arm64)
+      echo "linux/arm64"
+      ;;
+    *)
+      die 4 "Unsupported host architecture '${host_arch}'. Allowed architectures: x86_64/amd64, aarch64/arm64."
+      ;;
+  esac
+}
+
 log_warn() {
   echo "[WARN] $*" >&2
 }

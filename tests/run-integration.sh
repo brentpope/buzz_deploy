@@ -19,33 +19,39 @@ fi
 export BUZZ_TEST_MODE=1
 export RUN_ARM64_TEST=1
 
-# Execute each standard integration test with isolated project name and clean volumes
+FAILED_TESTS=()
+
 for test_script in "${SCRIPT_DIR}"/tests/integration/*_test.sh; do
   if [[ -f "${test_script}" ]]; then
     test_name="$(basename "${test_script}" .sh)"
+    echo "--> Executing ${test_script}..."
 
-    export BUZZ_PROJECT_NAME="buzz-ci-${test_name}-${GITHUB_RUN_ID:-local}-${RANDOM}"
-    echo "--> Executing ${test_script} (project: ${BUZZ_PROJECT_NAME})..."
-
-    # Pre-clean any leftover volumes for this project
-    docker compose -p "${BUZZ_PROJECT_NAME}" \
-      -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
-      -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
-      -f "${SCRIPT_DIR}/deploy/overrides/compose.local.yml" \
-      down -v --remove-orphans 2>/dev/null || true
-
-    (
-      bash "${test_script}"
-    )
-
-    # Post-clean containers and volumes for exact test isolation
-    docker compose -p "${BUZZ_PROJECT_NAME}" \
-      -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
-      -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
-      -f "${SCRIPT_DIR}/deploy/overrides/compose.local.yml" \
-      down -v --remove-orphans 2>/dev/null || true
+    if ! bash "${test_script}"; then
+      echo "FAIL: Integration script ${test_name} failed." >&2
+      FAILED_TESTS+=("${test_name}")
+    fi
   fi
 done
+
+# Post-suite safety assertion: check that no disposable test resources remain
+LEFTOVER_CONTAINERS="$(docker ps -a --format '{{.Names}} (project: {{.Label "com.docker.compose.project"}})' | grep -E 'buzz-(disp|ci)-' || true)"
+LEFTOVER_VOLUMES="$(docker volume ls --format '{{.Name}}' | grep -E 'buzz-(disp|ci)-' || true)"
+LEFTOVER_NETWORKS="$(docker network ls --format '{{.Name}}' | grep -E 'buzz-(disp|ci)-' || true)"
+
+if [[ -n "${LEFTOVER_CONTAINERS}" || -n "${LEFTOVER_VOLUMES}" || -n "${LEFTOVER_NETWORKS}" ]]; then
+  echo "FAIL: Post-suite residual test resources detected!" >&2
+  [[ -n "${LEFTOVER_CONTAINERS}" ]] && echo "  Containers: ${LEFTOVER_CONTAINERS}" >&2
+  [[ -n "${LEFTOVER_VOLUMES}" ]] && echo "  Volumes: ${LEFTOVER_VOLUMES}" >&2
+  [[ -n "${LEFTOVER_NETWORKS}" ]] && echo "  Networks: ${LEFTOVER_NETWORKS}" >&2
+  exit 4
+fi
+
+if [[ ${#FAILED_TESTS[@]} -gt 0 ]]; then
+  echo "=========================================="
+  echo " FAIL: Docker integration test failures: ${FAILED_TESTS[*]}" >&2
+  echo "=========================================="
+  exit 4
+fi
 
 echo "=========================================="
 echo " PASS: Docker integration tests completed! "
