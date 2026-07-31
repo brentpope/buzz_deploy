@@ -18,6 +18,17 @@ setup_test_env() {
   export BUZZ_TEST_MODE=1
 }
 
+hide_docker() {
+  local no_docker_dir="${TEST_TMPDIR}/no_docker_bin"
+  mkdir -p "${no_docker_dir}"
+  for bin in /usr/bin/* /bin/*; do
+    if [[ -f "${bin}" && "$(basename "${bin}")" != "docker" ]]; then
+      ln -s "${bin}" "${no_docker_dir}/$(basename "${bin}")" 2>/dev/null || true
+    fi
+  done
+  export PATH="${no_docker_dir}"
+}
+
 setup_mock_docker() {
   local bin_dir="${TEST_TMPDIR}/bin"
   mkdir -p "${bin_dir}"
@@ -34,6 +45,90 @@ if [[ "${1:-}" == "version" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "volume" ]]; then
+  shift
+  cmd="${1:-}"
+  shift
+  if [[ "${cmd}" == "inspect" ]]; then
+    vol="$1"
+    lbl="postgres"
+    if [[ "${vol}" == *"redis"* ]]; then lbl="redis"; fi
+    if [[ "${vol}" == *"minio"* ]]; then lbl="minio"; fi
+    if [[ "${vol}" == *"git"* ]]; then lbl="git"; fi
+    if [[ "${vol}" == *"caddy-data"* ]]; then lbl="caddy-data"; fi
+    if [[ "${vol}" == *"caddy-config"* ]]; then lbl="caddy-config"; fi
+    echo "[{\"Name\": \"${vol}\", \"Labels\": {\"com.buzz.volume\": \"${lbl}\"}}]"
+    exit 0
+  fi
+  if [[ "${cmd}" == "rm" || "${cmd}" == "ls" ]]; then
+    exit 0
+  fi
+  exit 0
+fi
+
+if [[ "${1:-}" == "run" ]]; then
+  args="$*"
+  # Extract host_dir mount from args
+  host_dir=""
+  for arg in "$@"; do
+    if [[ "${arg}" == *":/target_host:rw" || "${arg}" == *":/target_host:ro" || "${arg}" == *":/staging:rw" ]]; then
+      host_dir="${arg%%:*}"
+    fi
+  done
+
+  if [[ "${args}" == *"cp /target/volume/dump.rdb"* ]]; then
+    if [[ -n "${host_dir}" ]]; then
+      mkdir -p "${host_dir}"
+      printf "REDIS" > "${host_dir}/redis.rdb"
+    fi
+    exit 0
+  fi
+  if [[ "${args}" == *"minio.objects.tar"* ]]; then
+    if [[ -n "${host_dir}" ]]; then
+      mkdir -p "${host_dir}/payload"
+      EMPTY_DIR="$(mktemp -d)"
+      tar -cf "${host_dir}/payload/minio.objects.tar" -C "${EMPTY_DIR}" .
+      rm -rf "${EMPTY_DIR}"
+    fi
+    exit 0
+  fi
+  if [[ "${args}" == *"git.volume.tar"* ]]; then
+    if [[ -n "${host_dir}" ]]; then
+      mkdir -p "${host_dir}"
+      EMPTY_DIR="$(mktemp -d)"
+      tar -cf "${host_dir}/git.volume.tar" -C "${EMPTY_DIR}" .
+      rm -rf "${EMPTY_DIR}"
+    fi
+    exit 0
+  fi
+  if [[ "${args}" == *"caddy-data.volume.tar"* ]]; then
+    if [[ -n "${host_dir}" ]]; then
+      mkdir -p "${host_dir}"
+      EMPTY_DIR="$(mktemp -d)"
+      tar -cf "${host_dir}/caddy-data.volume.tar" -C "${EMPTY_DIR}" .
+      rm -rf "${EMPTY_DIR}"
+    fi
+    exit 0
+  fi
+  if [[ "${args}" == *"caddy-config.volume.tar"* ]]; then
+    if [[ -n "${host_dir}" ]]; then
+      mkdir -p "${host_dir}"
+      EMPTY_DIR="$(mktemp -d)"
+      tar -cf "${host_dir}/caddy-config.volume.tar" -C "${EMPTY_DIR}" .
+      rm -rf "${EMPTY_DIR}"
+    fi
+    exit 0
+  fi
+  if [[ "${args}" == *"mc mirror"* ]]; then
+    exit 0
+  fi
+  exit 0
+fi
+
+if [[ "${1:-}" == "ps" ]]; then
+  exit 0
+fi
+
 if [[ "${1:-}" == "compose" ]]; then
   shift
   if [[ "${1:-}" == "version" ]]; then
@@ -41,6 +136,28 @@ if [[ "${1:-}" == "compose" ]]; then
     exit 0
   fi
   args="$*"
+  if [[ "${args}" == *"config --format json"* ]]; then
+    cat <<'JSON'
+{
+  "services": {
+    "relay": {}, "postgres": {}, "redis": {}, "minio": {}, "minio-init": {}
+  },
+  "volumes": {
+    "buzz-postgres-data": {"name": "buzz-prod_buzz-postgres-data", "labels": {"com.buzz.volume": "postgres"}},
+    "buzz-redis-data": {"name": "buzz-prod_buzz-redis-data", "labels": {"com.buzz.volume": "redis"}},
+    "buzz-minio-data": {"name": "buzz-prod_buzz-minio-data", "labels": {"com.buzz.volume": "minio"}},
+    "buzz-git-data": {"name": "buzz-prod_buzz-git-data", "labels": {"com.buzz.volume": "git"}},
+    "buzz-caddy-data": {"name": "buzz-prod_buzz-caddy-data", "labels": {"com.buzz.volume": "caddy-data"}},
+    "buzz-caddy-config": {"name": "buzz-prod_buzz-caddy-config", "labels": {"com.buzz.volume": "caddy-config"}}
+  },
+  "networks": {
+    "buzz-net": {"name": "buzz-prod_buzz-net"}
+  }
+}
+JSON
+    exit 0
+  fi
+
   if [[ "${args}" == *"ps --services"* ]]; then
     echo "postgres"
     echo "redis"
@@ -60,19 +177,8 @@ if [[ "${1:-}" == "compose" ]]; then
     exit 0
   fi
   if [[ "${args}" == *"exec -T redis sh -c"* || "${args}" == *"exec -T redis redis-cli"* ]]; then
-    exit 0
-  fi
-  if [[ "${args}" == *"exec -T redis cat /data/dump.rdb"* ]]; then
-    printf "REDIS_DUMMY_HEADER_CONTENT_DATA\n"
-    exit 0
-  fi
-
-  if [[ "${args}" == *"run --rm"* || "${args}" == *"exec -T minio tar"* || "${args}" == *"exec -T relay tar"* || "${args}" == *"exec -T caddy tar"* ]]; then
-    if [[ "${args}" == *"tar -czf"* ]]; then
-      d="$(mktemp -d)"
-      echo "dummy" > "${d}/data.txt"
-      tar -czf - -C "${d}" .
-      rm -rf "${d}"
+    if [[ "${args}" == *"ping"* ]]; then
+      echo "PONG"
     fi
     exit 0
   fi

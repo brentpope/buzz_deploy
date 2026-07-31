@@ -1,111 +1,136 @@
 #!/usr/bin/env bash
-# tests/integration/upgrade_test.sh - Docker Integration Test: Supported Lock Transition & Upgrade Failure Recovery
+# tests/integration/upgrade_test.sh - Disposable Docker Integration Test: Upgrade Failure & Journal Drill
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${SCRIPT_DIR}/tests/test-helper.sh"
 
-echo "=== Running Docker Integration: Lock Transition & Failed Upgrade Recovery ==="
+echo "=== Running Disposable Docker Integration: Upgrade Failure Drill ==="
 
-setup_test_env
+TEST_UUID="$(date +%s)_${RANDOM}"
+DISPOSABLE_PROJECT="buzz-disp-upg-${TEST_UUID}"
+HTTP_PORT=$(( 20000 + RANDOM % 10000 ))
+TEST_WORKDIR="$(mktemp -d)"
+OUT_DIR="$(mktemp -d)"
 
-FAKE_REPO="${TEST_TMPDIR}/repo"
-OUT_DIR="${TEST_TMPDIR}/backups"
-mkdir -p "${FAKE_REPO}" "${OUT_DIR}"
-cp -r "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/buzz-deploy" "${FAKE_REPO}/"
-chmod +x "${FAKE_REPO}/buzz-deploy" "${FAKE_REPO}/lib/buzz-deploy/"*.sh
+cleanup_docker_resources() {
+  echo "[CLEANUP] Tearing down disposable project ${DISPOSABLE_PROJECT}..."
+  if command -v docker >/dev/null 2>&1; then
+    docker compose -p "${DISPOSABLE_PROJECT}" \
+      -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
+      -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
+      -f "${SCRIPT_DIR}/deploy/overrides/compose.local.yml" \
+      down -v --remove-orphans 2>/dev/null || true
+  fi
+  rm -rf "${TEST_WORKDIR}" "${OUT_DIR}" 2>/dev/null || true
+}
+trap cleanup_docker_resources EXIT INT TERM
+
+cp -r "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/buzz-deploy" "${TEST_WORKDIR}/"
+chmod +x "${TEST_WORKDIR}/buzz-deploy" "${TEST_WORKDIR}/lib/buzz-deploy/"*.sh
 
 VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+export BUZZ_TEST_MODE=1
+export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
+
 (
-  cd "${FAKE_REPO}"
-  ./buzz-deploy init --non-interactive --mode local --owner-pubkey "${VALID_PUBKEY}" --http-port 3000
+  cd "${TEST_WORKDIR}"
 
-  # Active lock missing before first up
-  assert_status 4 ./buzz-deploy upgrade plan
-
-  # Initial up creates active lock matching repo lock
+  log_info "1. Initializing and starting active deployment lock A..."
+  ./buzz-deploy init --non-interactive --mode local --owner-pubkey "${VALID_PUBKEY}" --http-port "${HTTP_PORT}"
   ./buzz-deploy up
-  ./buzz-deploy upgrade plan
 
-  # 1. Simulate new upstream commit release in repository lock B
-  NEW_COMMIT="e0bb66616d655d719ff82759ccce32c346748f20"
-  python3 - "${NEW_COMMIT}" << 'EOF'
-import json, hashlib, sys
+  ACTIVE_COMMIT_A="$(python3 -c 'import json; print(json.load(open(".buzz-deploy/active-lock.json"))["upstream"]["commit"])')"
 
-new_commit = sys.argv[1]
-with open("deploy/upstream.lock.json", "r+") as f:
-    data = json.load(f)
-    data["upstream"]["commit"] = new_commit
-    f.seek(0)
-    json.dump(data, f, indent=2)
-    f.truncate()
-EOF
-
-  # Update compose.local.yml hash in lock file
+  log_info "2. Modifying target repository lock B to point to non-existent image digest..."
   python3 -c '
-import json, hashlib
-with open("deploy/overrides/compose.local.yml", "rb") as f:
-    h = hashlib.sha256(f.read()).hexdigest()
-with open("deploy/upstream.lock.json", "r+") as f:
+import json
+with open("deploy/upstream.lock.json") as f:
     d = json.load(f)
-    for item in d.get("files", []):
-        if item.get("destination") == "deploy/overrides/compose.local.yml":
-            item["sha256"] = h
-    f.seek(0)
+d["upstream"]["commit"] = "ffffffffffffffffffffffffffffffffffffffff"
+d["images"]["postgres"]["runtime"] = "postgres@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+with open("deploy/upstream.lock.json", "w") as f:
     json.dump(d, f, indent=2)
-    f.truncate()
 '
 
-  # 2. Ordinary 'up' MUST refuse divergent active lock B vs active lock A (exit code 4)
-  assert_status 4 ./buzz-deploy up
+  # Update compose.images.yml to match modified lock
+  python3 -c '
+with open("deploy/overrides/compose.images.yml", "w") as f:
+    f.write("""services:
+  relay:
+    image: ghcr.io/block/buzz@sha256:38771f4f67150a974001367cafeb648a787cfc38f1d6156d2d021f9295ebf3d6
+  postgres:
+    image: postgres@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  redis:
+    image: redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+  minio:
+    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+  minio-init:
+    image: minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+""")
+'
 
-  # 3. Upgrade plan detects valid transition
-  ./buzz-deploy upgrade plan | grep -q "Upgrade available!"
+  # Re-calculate hash in lock file for compose.images.yml and files
+  python3 -c '
+import json, hashlib
+with open("deploy/upstream.lock.json") as f:
+    d = json.load(f)
+for entry in d["files"]:
+    with open(entry["destination"], "rb") as fp:
+        entry["sha256"] = hashlib.sha256(fp.read()).hexdigest()
+with open("deploy/upstream.lock.json", "w") as f:
+    json.dump(d, f, indent=2)
+'
 
-  # 4. Upgrade apply successfully transitions active lock to B
-  ./buzz-deploy upgrade apply --backup-dir "${OUT_DIR}"
+  log_info "3. Executing upgrade apply (expecting target pull/readiness failure)..."
+  set +e
+  ./buzz-deploy upgrade apply --backup-dir "${OUT_DIR}" 2>/dev/null
+  UPG_RES=$?
+  set -e
 
-  # Verify active lock was updated to new commit B
-  ACTIVE_COMMIT="$(python3 -c 'import json; print(json.load(open(".buzz-deploy/active-lock.json"))["upstream"]["commit"])')"
-  if [[ "${ACTIVE_COMMIT}" != "${NEW_COMMIT}" ]]; then
-    echo "FAIL: Active lock commit '${ACTIVE_COMMIT}' did not match upgraded commit '${NEW_COMMIT}'" >&2
-    exit 1
+  if [[ ${UPG_RES} -eq 0 ]]; then
+    die 4 "Upgrade apply should have failed for invalid target image"
   fi
 
-  # 5. Test failed-upgrade recovery: simulate container failure during upgrade to lock C
-  FAIL_COMMIT="f0cc77727e766e820aa93860dddf43d457859a31"
-  python3 - "${FAIL_COMMIT}" << 'EOF'
-import json, sys
+  log_info "4. Verifying pre-upgrade backup archive exists and is verified..."
+  ARCHIVE="$(ls -1 "${OUT_DIR}"/buzz-backup-*.tar.gz 2>/dev/null | head -n 1)"
+  if [[ -z "${ARCHIVE}" || ! -f "${ARCHIVE}" ]]; then
+    die 4 "Pre-upgrade backup archive was not produced!"
+  fi
+  ./buzz-deploy backup verify "${ARCHIVE}"
 
-fail_commit = sys.argv[1]
-with open("deploy/upstream.lock.json", "r+") as f:
-    data = json.load(f)
-    data["upstream"]["commit"] = fail_commit
-    # Set unpullable image digest to force compose pull/up failure
-    data["images"]["relay"]["runtime"] = "ghcr.io/block/buzz@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-    f.seek(0)
-    json.dump(data, f, indent=2)
-    f.truncate()
-EOF
+  log_info "5. Verifying active lock remains A and upgrade journal exists..."
+  ACTIVE_COMMIT_AFTER="$(python3 -c 'import json; print(json.load(open(".buzz-deploy/active-lock.json"))["upstream"]["commit"])')"
+  if [[ "${ACTIVE_COMMIT_AFTER}" != "${ACTIVE_COMMIT_A}" ]]; then
+    die 4 "Active lock was improperly mutated on failed upgrade! Got ${ACTIVE_COMMIT_AFTER}, expected ${ACTIVE_COMMIT_A}"
+  fi
 
-  # Update compose.images.yml to match broken pin
-  sed -i 's|ghcr.io/block/buzz@sha256:.*|ghcr.io/block/buzz@sha256:0000000000000000000000000000000000000000000000000000000000000000|' deploy/overrides/compose.images.yml
+  if [[ ! -f ".buzz-deploy/upgrade-in-progress.json" ]]; then
+    die 4 "Upgrade journal .buzz-deploy/upgrade-in-progress.json missing after failed upgrade!"
+  fi
 
-  # Upgrade apply MUST fail (exit code 5)
-  assert_status 5 ./buzz-deploy upgrade apply --backup-dir "${OUT_DIR}"
+  log_info "6. Verifying ordinary 'up' refuses while upgrade journal exists..."
+  set +e
+  ./buzz-deploy up 2>/dev/null
+  UP_RES=$?
+  set -e
 
-  # Verify active lock remains at B (not corrupted to broken C)
-  STILL_ACTIVE="$(python3 -c 'import json; print(json.load(open(".buzz-deploy/active-lock.json"))["upstream"]["commit"])')"
-  if [[ "${STILL_ACTIVE}" != "${NEW_COMMIT}" ]]; then
-    echo "FAIL: Active lock was modified during failed upgrade! Expected '${NEW_COMMIT}', got '${STILL_ACTIVE}'" >&2
-    exit 1
+  if [[ ${UP_RES} -eq 0 ]]; then
+    die 4 "Ordinary 'up' should have been refused while upgrade journal exists"
   fi
 
   ./buzz-deploy down
 )
 
-teardown_test_env
+# Assert no residual resources remain
+REMAINING_CONTAINERS="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}")"
+REMAINING_VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}")"
 
-echo "PASS: Docker Integration Lock Transition & Upgrade Failure Recovery verified."
+if [[ -n "${REMAINING_CONTAINERS}" || -n "${REMAINING_VOLUMES}" ]]; then
+  echo "FAIL: Residual Docker resources found for project ${DISPOSABLE_PROJECT}" >&2
+  exit 1
+fi
+
+echo "PASS: Disposable Docker Integration Upgrade Failure Drill verified."

@@ -17,17 +17,12 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 export BUZZ_TEST_MODE=1
+export RUN_ARM64_TEST=1
 
 # Execute each standard integration test with isolated project name and clean volumes
 for test_script in "${SCRIPT_DIR}"/tests/integration/*_test.sh; do
   if [[ -f "${test_script}" ]]; then
     test_name="$(basename "${test_script}" .sh)"
-
-    # Skip arm64 emulation gate in standard amd64 integration loop unless explicitly requested
-    if [[ "${test_name}" == "arm64_emulation_test" && "${RUN_ARM64_TEST:-0}" != "1" ]]; then
-      echo "--> Skipping ${test_name} (runs in dedicated arm64 CI job with QEMU)"
-      continue
-    fi
 
     export BUZZ_PROJECT_NAME="buzz-ci-${test_name}-${GITHUB_RUN_ID:-local}-${RANDOM}"
     echo "--> Executing ${test_script} (project: ${BUZZ_PROJECT_NAME})..."

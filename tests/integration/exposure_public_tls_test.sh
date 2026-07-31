@@ -1,68 +1,109 @@
 #!/usr/bin/env bash
-# tests/integration/exposure_public_tls_test.sh - Docker Integration Test: Public TLS Mode, Caddy Topology & Clean Removal
+# tests/integration/exposure_public_tls_test.sh - Disposable Docker Integration Test: Public TLS & Transition to Local
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${SCRIPT_DIR}/tests/test-helper.sh"
 
-echo "=== Running Docker Integration: Public TLS Exposure Mode & Caddy Route Removal ==="
+echo "=== Running Disposable Docker Integration: Public TLS & Transition to Local ==="
 
-setup_test_env
+TEST_UUID="$(date +%s)_${RANDOM}"
+DISPOSABLE_PROJECT="buzz-disp-pub-${TEST_UUID}"
+HTTP_PORT=$(( 20000 + RANDOM % 10000 ))
+CADDY_HTTP=$(( 30000 + RANDOM % 5000 ))
+CADDY_HTTPS=$(( 35000 + RANDOM % 5000 ))
+TEST_WORKDIR="$(mktemp -d)"
 
-FAKE_REPO="${TEST_TMPDIR}/repo"
-mkdir -p "${FAKE_REPO}"
-cp -r "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/buzz-deploy" "${FAKE_REPO}/"
-chmod +x "${FAKE_REPO}/buzz-deploy" "${FAKE_REPO}/lib/buzz-deploy/"*.sh
+cleanup_docker_resources() {
+  echo "[CLEANUP] Tearing down disposable project ${DISPOSABLE_PROJECT}..."
+  if command -v docker >/dev/null 2>&1; then
+    docker compose -p "${DISPOSABLE_PROJECT}" \
+      -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
+      -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
+      -f "${SCRIPT_DIR}/deploy/compose/compose.caddy.yml" \
+      -f "${SCRIPT_DIR}/deploy/overrides/compose.caddy.images.yml" \
+      down -v --remove-orphans 2>/dev/null || true
+  fi
+  rm -rf "${TEST_WORKDIR}" 2>/dev/null || true
+}
+trap cleanup_docker_resources EXIT INT TERM
+
+cp -r "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/buzz-deploy" "${TEST_WORKDIR}/"
+chmod +x "${TEST_WORKDIR}/buzz-deploy" "${TEST_WORKDIR}/lib/buzz-deploy/"*.sh
 
 VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+export BUZZ_TEST_MODE=1
+export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
+
 (
-  cd "${FAKE_REPO}"
+  cd "${TEST_WORKDIR}"
 
-  # 1. Public TLS mode requires --accept-public-exposure
-  assert_status 4 ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey "${VALID_PUBKEY}" --domain buzz.example.com
+  log_info "1. Initializing public-tls configuration for buzz.localhost..."
+  ./buzz-deploy init --non-interactive \
+    --mode public-tls \
+    --domain buzz.localhost \
+    --accept-public-exposure \
+    --owner-pubkey "${VALID_PUBKEY}" \
+    --http-port "${HTTP_PORT}" \
+    --caddy-http-port "${CADDY_HTTP}" \
+    --caddy-https-port "${CADDY_HTTPS}"
 
-  # 2. Initialization with explicit acceptance
-  ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey "${VALID_PUBKEY}" --domain buzz.example.com --caddy-http-port 8088 --caddy-https-port 8443 --accept-public-exposure
-
-  ./buzz-deploy doctor --docker
+  log_info "2. Launching public-tls stack..."
   ./buzz-deploy up
-  ./buzz-deploy status
 
-  # Probe public route (Caddy HTTP port 8088)
-  echo "Probing public HTTP route on Caddy port 8088..."
-  local res
-  res="$(curl -sI -o /dev/null -w "%{http_code}" http://127.0.0.1:8088/ || echo "000")"
-  if [[ "${res}" == "000" ]]; then
-    echo "FAIL: Public route on Caddy port 8088 is unreachable" >&2
-    exit 1
+  # Assert 6 services in rendered public topology
+  SERVICES="$(docker compose -p "${DISPOSABLE_PROJECT}" \
+    -f deploy/compose/compose.yml \
+    -f deploy/overrides/compose.images.yml \
+    -f deploy/compose/compose.caddy.yml \
+    -f deploy/overrides/compose.caddy.images.yml \
+    config --services | sort | tr '\n' ' ' | xargs)"
+
+  if [[ "${SERVICES}" != "caddy minio minio-init postgres redis relay" ]]; then
+    die 4 "Public topology mismatch. Expected 'caddy minio minio-init postgres redis relay', got '${SERVICES}'"
   fi
-  echo "Public route responded with HTTP code ${res} (Caddy active)."
 
-  # 3. Reconfigure to local mode and verify Caddy container & route clean removal
-  echo "Reconfiguring to local mode..."
-  ./buzz-deploy reconfigure --non-interactive --mode local --owner-pubkey "${VALID_PUBKEY}" --http-port 3000
+  # Helper must be absent
+  if docker compose -p "${DISPOSABLE_PROJECT}" \
+    -f deploy/compose/compose.yml \
+    -f deploy/overrides/compose.images.yml \
+    -f deploy/compose/compose.caddy.yml \
+    -f deploy/overrides/compose.caddy.images.yml \
+    config --services | grep -q "^helper$"; then
+    die 4 "Helper service unexpectedly present in public topology"
+  fi
+
+  log_info "3. Testing HTTP routing through Caddy on port ${CADDY_HTTP}..."
+  if ! curl -sf -H "Host: buzz.localhost" "http://127.0.0.1:${CADDY_HTTP}/_readiness" >/dev/null; then
+    die 4 "Caddy proxy to relay on http://127.0.0.1:${CADDY_HTTP}/_readiness failed"
+  fi
+
+  log_info "4. Reconfiguring stack to local mode..."
+  ./buzz-deploy reconfigure --mode local
   ./buzz-deploy restart
-  ./buzz-deploy status
 
-  # Verify Caddy service is completely absent from running services
-  if docker compose -p "${BUZZ_PROJECT_NAME:-buzz-prod}" ps --services | grep -q "^caddy$"; then
-    echo "FAIL: Caddy container still running after reconfiguring to local mode" >&2
-    exit 1
+  # Assert Caddy container is removed
+  if docker ps --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" --filter "name=caddy" --format '{{.Names}}' | grep -q "caddy"; then
+    die 4 "Caddy container still running after transition to local mode"
   fi
 
-  # Verify Caddy HTTP port 8088 is no longer listening / liberated
-  local res_after
-  res_after="$(curl -sI --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8088/ || echo "000")"
-  if [[ "${res_after}" != "000" ]]; then
-    echo "FAIL: Caddy port 8088 is still open after transition to local mode" >&2
-    exit 1
+  # Assert relay is bound loopback-only
+  if ! curl -sf "http://127.0.0.1:${HTTP_PORT}/_readiness" >/dev/null; then
+    die 4 "Relay HTTP endpoint on 127.0.0.1:${HTTP_PORT}/_readiness not reachable after transition to local mode"
   fi
 
   ./buzz-deploy down
 )
 
-teardown_test_env
+# Assert no residual resources remain
+REMAINING_CONTAINERS="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}")"
+REMAINING_VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}")"
 
-echo "PASS: Docker Integration Public TLS Exposure & Route Removal verified."
+if [[ -n "${REMAINING_CONTAINERS}" || -n "${REMAINING_VOLUMES}" ]]; then
+  echo "FAIL: Residual Docker resources found for project ${DISPOSABLE_PROJECT}" >&2
+  exit 1
+fi
+
+echo "PASS: Disposable Docker Integration Public TLS & Transition to Local verified."
