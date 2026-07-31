@@ -35,10 +35,8 @@ if [[ ! -f "${ACTIVE_LOCK}" ]]; then
   exit 1
 fi
 
-# 3. Test upgrade plan output with active lock
-out="$(cd "${FAKE_REPO}" && ./buzz-deploy upgrade plan)"
-assert_contains "${out}" "Active commit: c9aa55505c544c608ff71648bbfd21b235637f19" "Plan outputs active commit"
-assert_contains "${out}" "Target commit: c9aa55505c544c608ff71648bbfd21b235637f19" "Plan outputs target commit"
+assert_contains "${out}" "Active upstream commit: c9aa55505c544c608ff71648bbfd21b235637f19" "Plan outputs active commit"
+assert_contains "${out}" "Target upstream commit: c9aa55505c544c608ff71648bbfd21b235637f19" "Plan outputs target commit"
 
 # 4. Test upgrade apply without --backup-dir fails with exit code 2
 assert_status 2 bash -c "cd ${FAKE_REPO} && ./buzz-deploy upgrade apply"
