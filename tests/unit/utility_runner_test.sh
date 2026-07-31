@@ -25,7 +25,7 @@ fi
 
 # 2. Test mount path validation (reject non-absolute path or paths outside transaction dir)
 set +e
-validate_staging_mount_path "relative/path" 2>/dev/null
+( validate_staging_mount_path "relative/path" 2>/dev/null )
 PATH_RES=$?
 set -e
 if [[ ${PATH_RES} -eq 0 ]]; then

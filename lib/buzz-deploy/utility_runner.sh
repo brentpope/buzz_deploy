@@ -3,8 +3,8 @@
 
 set -euo pipefail
 
-# Ensure common.sh and compose.sh are sourced
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="${REPO_ROOT:-$(cd -P "${SCRIPT_DIR}/../.." && pwd)}"
 # shellcheck source=lib/buzz-deploy/common.sh
 source "${SCRIPT_DIR}/common.sh"
 # shellcheck source=lib/buzz-deploy/compose.sh
