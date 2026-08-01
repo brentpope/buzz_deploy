@@ -137,10 +137,30 @@ run_test_minio_client() {
   local host_dir="$3"
   local mount_mode="$4"
   local image="$5"
-  local script="$6"
+  local env_file="$6"
+  local operation="$7"
+  local project_name="$8"
   local host_uid host_gid
   host_uid="$(id -u)"
   host_gid="$(id -g)"
+
+  if [[ "${operation}" != "minio-backup" && "${operation}" != "minio-restore" ]]; then
+    echo "FAIL: Invalid test MinIO operation '${operation}'." >&2
+    return 1
+  fi
+  local credential_dir credential_file installation_root entrypoint
+  credential_dir="$(mktemp -d /tmp/buzz-test-minio-credentials.XXXXXX)"
+  chmod 0700 "${credential_dir}"
+  credential_file="${credential_dir}/minio"
+  printf '%s\n%s\n%s\n' \
+    "$(sed -n 's/^BUZZ_S3_ACCESS_KEY=//p' "${env_file}")" \
+    "$(sed -n 's/^BUZZ_S3_SECRET_KEY=//p' "${env_file}")" \
+    "$(sed -n 's/^BUZZ_S3_BUCKET=//p' "${env_file}")" > "${credential_file}"
+  chmod 0400 "${credential_file}"
+  installation_root="$(cd "$(dirname "${env_file}")/../.." && pwd)"
+  entrypoint="${installation_root}/lib/buzz-deploy/utility_entrypoint.sh"
+
+  local run_status=0
 
   docker run --rm \
     --entrypoint /bin/sh \
@@ -150,11 +170,25 @@ run_test_minio_client() {
     --security-opt no-new-privileges:true \
     --cap-drop ALL \
     --tmpfs "/mc-config:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=${host_uid},gid=${host_gid}" \
-    -e MC_CONFIG_DIR=/mc-config \
     --network "${network_id}" \
+    --label "com.docker.compose.project=${project_name}" \
+    --label "com.buzz.utility.operation=${operation}" \
     -v "${host_dir}:/staging:${mount_mode}" \
+    -v "${credential_file}:/run/buzz-credentials/minio:ro" \
+    -v "${entrypoint}:/opt/buzz/utility-entrypoint.sh:ro" \
     "${image}" \
-    -c "${script}"
+    /opt/buzz/utility-entrypoint.sh "${operation}" || run_status=$?
+
+  local cleanup_status=0
+  rm -f -- "${credential_file}" || cleanup_status=1
+  rmdir -- "${credential_dir}" || cleanup_status=1
+  if [[ ${cleanup_status} -ne 0 ]]; then
+    echo "FAIL: Test MinIO credential cleanup failed." >&2
+  fi
+  if [[ ${run_status} -ne 0 ]]; then
+    return "${run_status}"
+  fi
+  return "${cleanup_status}"
 }
 
 cleanup_disposable_docker_project() {

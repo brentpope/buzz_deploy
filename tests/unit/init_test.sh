@@ -98,6 +98,19 @@ if ! grep -q "RELAY_URL=wss://buzz.example.com" "${ENV_FILE2}"; then
   exit 1
 fi
 
+# 8. Leaving public exposure is an explicit topology transition because it
+# removes Caddy and changes host bindings.
+(
+  cd "${FAKE_REPO2}"
+  ./buzz-deploy up
+)
+assert_status 4 bash -c "cd ${FAKE_REPO2} && ./buzz-deploy reconfigure --non-interactive --mode local --owner-pubkey ${VALID_PUBKEY}"
+(
+  cd "${FAKE_REPO2}"
+  ./buzz-deploy reconfigure --non-interactive --mode local \
+    --owner-pubkey "${VALID_PUBKEY}" --confirm-local-transition
+)
+
 teardown_test_env
 
 echo "PASS: Init module unit tests verified."

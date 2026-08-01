@@ -186,10 +186,17 @@ run_backup_create() {
         recovery_failed=1
       fi
     fi
-    rm -rf "${stage_dir:-}" 2>/dev/null || true
-    if [[ -n "${tmp_tar:-}" && -f "${tmp_tar}" ]]; then
-      rm -f "${tmp_tar}" 2>/dev/null || true
+    if [[ -n "${stage_dir:-}" && -e "${stage_dir}" ]] && ! rm -rf -- "${stage_dir}"; then
+      log_err "Failed to remove backup transaction staging directory '${stage_dir}'."
+      recovery_failed=1
     fi
+    if [[ -n "${tmp_tar:-}" && -f "${tmp_tar}" ]]; then
+      if ! rm -f -- "${tmp_tar}"; then
+        log_err "Failed to remove unpublished backup archive '${tmp_tar}'."
+        recovery_failed=1
+      fi
+    fi
+    return 0
   }
   trap cleanup_backup_trap EXIT
 
@@ -499,10 +506,15 @@ run_backup_verify() {
   mkdir -p "${VERIFY_TMPDIR}"
   chmod 0700 "${VERIFY_TMPDIR}"
 
+  local verify_cleanup_failed=0
   cleanup_verify() {
     if [[ -n "${VERIFY_TMPDIR:-}" && -d "${VERIFY_TMPDIR}" ]]; then
-      rm -rf "${VERIFY_TMPDIR}" 2>/dev/null || true
+      if ! rm -rf -- "${VERIFY_TMPDIR}"; then
+        log_err "Failed to remove backup verification staging directory '${VERIFY_TMPDIR}'."
+        verify_cleanup_failed=1
+      fi
     fi
+    return 0
   }
   trap cleanup_verify RETURN
 
@@ -530,4 +542,7 @@ run_backup_verify() {
 
   log_info "Backup archive ${archive_path} checksums, manifest, and data store components verified successfully."
   cleanup_verify
+  if [[ ${verify_cleanup_failed} -ne 0 ]]; then
+    die 4 "Backup verification succeeded but transaction cleanup failed."
+  fi
 }

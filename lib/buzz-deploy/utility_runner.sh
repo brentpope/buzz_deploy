@@ -271,6 +271,8 @@ run_minio_utility() {
   host_gid="$(id -g)"
   local entrypoint="${REPO_ROOT}/lib/buzz-deploy/utility_entrypoint.sh"
   local run_status=0
+  local staging_mount_mode="rw"
+  [[ "${operation}" == "minio-restore" ]] && staging_mount_mode="ro"
 
   env -i \
     PATH="${PATH}" \
@@ -295,20 +297,26 @@ run_minio_utility() {
       --network "${physical_net_name}" \
       --label "com.docker.compose.project=${PROJECT_NAME}" \
       --label "com.buzz.utility.operation=${operation}" \
-      -v "${host_dir}:/staging:rw" \
+      -v "${host_dir}:/staging:${staging_mount_mode}" \
       -v "${credential_file}:/run/buzz-credentials/minio:ro" \
       -v "${entrypoint}:/opt/buzz/utility-entrypoint.sh:ro" \
       "${util_image}" \
       /opt/buzz/utility-entrypoint.sh "${operation}" || run_status=$?
 
   local cleanup_status=0
-  rm -f -- "${credential_file}" || cleanup_status=$?
-  rmdir -- "${credential_dir}" || cleanup_status=$?
-  if [[ ${run_status} -ne 0 ]]; then
-    return "${run_status}"
+  if ! rm -f -- "${credential_file}"; then
+    cleanup_status=1
+  fi
+  if ! rmdir -- "${credential_dir}"; then
+    cleanup_status=1
   fi
   if [[ ${cleanup_status} -ne 0 ]]; then
     log_err "Credential cleanup failed for MinIO utility transaction."
-    return "${cleanup_status}"
+    if [[ ${run_status} -eq 0 ]]; then
+      return "${cleanup_status}"
+    fi
+  fi
+  if [[ ${run_status} -ne 0 ]]; then
+    return "${run_status}"
   fi
 }

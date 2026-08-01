@@ -8,7 +8,7 @@ echo "=== Running archive protocol unit tests ==="
 
 TMP_DIR="$(mktemp -d)"
 cleanup() {
-  rm -rf "${TMP_DIR}" 2>/dev/null || true
+  rm -rf -- "${TMP_DIR}"
 }
 trap cleanup EXIT
 

@@ -81,12 +81,18 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   fi
 
   log_info "3. Testing HTTP routing through Caddy on port ${CADDY_HTTP}..."
-  if ! curl -sf -H "Host: buzz.localhost" "http://127.0.0.1:${CADDY_HTTP}/_readiness" >/dev/null; then
+  for _ in {1..15}; do
+    if curl --noproxy '*' -sf -H "Host: buzz.localhost" "http://127.0.0.1:${CADDY_HTTP}/_readiness" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  if ! curl --noproxy '*' -sf -H "Host: buzz.localhost" "http://127.0.0.1:${CADDY_HTTP}/_readiness" >/dev/null; then
     die 4 "Caddy proxy to relay on http://127.0.0.1:${CADDY_HTTP}/_readiness failed"
   fi
 
   log_info "4. Reconfiguring stack to local mode..."
-  ./buzz-deploy reconfigure --non-interactive --mode local --http-port "${HTTP_PORT}"
+  ./buzz-deploy reconfigure --non-interactive --mode local --http-port "${HTTP_PORT}" --confirm-local-transition
   ./buzz-deploy restart
 
   # Derive committed local port from .env

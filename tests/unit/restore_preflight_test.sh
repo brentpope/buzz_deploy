@@ -59,7 +59,7 @@ fi
   ./buzz-deploy up
   ./buzz-deploy backup create --output "${PUBLIC_BACKUPS}"
   ./buzz-deploy reconfigure --non-interactive --mode local \
-    --owner-pubkey "${VALID_PUBKEY}"
+    --owner-pubkey "${VALID_PUBKEY}" --confirm-local-transition
 )
 PUBLIC_ARCHIVE="$(find "${PUBLIC_BACKUPS}" -maxdepth 1 -name 'buzz-backup-*.tar.gz' -print -quit)"
 

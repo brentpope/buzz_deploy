@@ -12,7 +12,9 @@ run_init() {
   local caddy_https_port="443"
   local domain=""
   local accept_public_exposure=0
+  local confirm_local_transition=0
   local reconfigure=0
+  local original_mode=""
 
   # Check if reconfigure is passed anywhere in args before loading existing config
   for arg in "$@"; do
@@ -29,6 +31,7 @@ run_init() {
   if [[ ${reconfigure} -eq 1 && -f "${env_file}" ]]; then
     parse_env_file "${env_file}"
     mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
+    original_mode="${mode}"
     owner_pubkey="${PARSED_ENV[RELAY_OWNER_PUBKEY]:-}"
     http_port="${PARSED_ENV[BUZZ_HTTP_PORT]:-3000}"
     caddy_http_port="${PARSED_ENV[CADDY_HTTP_PORT]:-80}"
@@ -74,6 +77,10 @@ run_init() {
         ;;
       --accept-public-exposure)
         accept_public_exposure=1
+        shift
+        ;;
+      --confirm-local-transition)
+        confirm_local_transition=1
         shift
         ;;
       --reconfigure)
@@ -168,6 +175,13 @@ run_init() {
     if [[ ${accept_public_exposure} -eq 0 ]]; then
       die 4 "Public TLS mode requires --accept-public-exposure confirmation"
     fi
+  fi
+  if [[ ${reconfigure} -eq 1 && "${original_mode}" == "public-tls" && "${mode}" == "local" ]]; then
+    if [[ ${confirm_local_transition} -ne 1 ]]; then
+      die 4 "Public-to-local reconfiguration requires --confirm-local-transition."
+    fi
+  elif [[ ${confirm_local_transition} -eq 1 ]]; then
+    die 2 "--confirm-local-transition is valid only when reconfiguring public-tls to local mode."
   fi
 
   # Derive stable secret values (retain existing secrets if reconfiguring)

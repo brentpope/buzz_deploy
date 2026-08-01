@@ -383,3 +383,124 @@ PASS: QEMU arm64 container execution probes and topology render verified ...
 Post-run forensic queries found no isolated data-root directory, no matching
 daemon process, no shared-daemon containers or Compose networks, and only the
 four pre-existing `buzz-test-debug` volumes.
+
+### Public-to-local consent red
+
+Command: `bash tests/unit/init_test.sh`
+
+Result: exit 1 because a running public-TLS deployment reconfigured to local
+mode without a transition confirmation and returned success instead of 4.
+
+```text
+FAIL: ... reconfigure ... --mode local ... exited with status 0, expected 4
+```
+
+### Public-to-local consent green
+
+Command: `bash tests/unit/init_test.sh`
+
+Result: exit 0. Reconfiguration from a running public-TLS deployment to local
+mode returned 4 without `--confirm-local-transition`, then succeeded with the
+explicit flag.
+
+### Static regression red after transition policy
+
+Command: `./tests/run-static.sh`
+
+Result: exit 4. The existing restore-preflight fixture performed its intentional
+public-to-local setup transition without the newly required consent flag:
+
+```text
+[ERROR] Public-to-local reconfiguration requires --confirm-local-transition.
+```
+
+### Restore-preflight fixture transition green
+
+Command: `bash tests/unit/restore_preflight_test.sh`
+
+Result: exit 0 after adding explicit consent to that test-only topology
+transition. The unsafe archive cases still completed with zero Docker mutation.
+
+### Full static gate green
+
+Command: `./tests/run-static.sh`
+
+Result: exit 0. Bash syntax, contract tests, every unit script, and static doctor
+passed. The runner reported that ShellCheck is not installed locally, so no
+ShellCheck result is claimed.
+
+### Fresh local integration green
+
+Command: `bash tests/integration/fresh_local_test.sh`
+
+Result: exit 0. The copied-root disposable deployment passed Docker doctor,
+loopback binding, persistent-volume restart, and exact-label zero-leak cleanup.
+
+### MinIO credential entrypoint portability red
+
+Command: `bash tests/integration/backup_restore_test.sh`
+
+Result: exit 127 while seeding the MinIO sentinel. The pinned client image does
+not contain `sed`, which the new fixed entrypoint had incorrectly assumed:
+
+```text
+/opt/buzz/utility-entrypoint.sh: line 64: sed: command not found
+```
+
+The exact-label cleanup completed and removed all resources for
+`buzz-disp-br-1785594761_32362`.
+
+### MinIO credential entrypoint and backup/restore integration green
+
+Commands:
+
+```text
+sh -n lib/buzz-deploy/utility_entrypoint.sh
+bash tests/unit/utility_runner_test.sh
+bash tests/integration/backup_restore_test.sh
+```
+
+Result: all exited 0. The entrypoint parsed the 0400 mounted credential file
+using POSIX shell built-ins. The real integration observed the running utility,
+verified that its secret was absent from Docker inspection, host `/proc`
+command-line metadata, and backup output, and found the secret only in the
+defined `payload/config.env` archive component. Three structurally valid unsafe
+archives were rejected without changing container, network, or volume identity
+or any of four live sentinels. Destructive restore recovered PostgreSQL, Redis,
+MinIO, and Git, including Redis persistence after a container recreation, with
+exact-label zero-leak cleanup.
+
+### Public-TLS Caddy readiness race red
+
+Command: `bash tests/integration/exposure_public_tls_test.sh`
+
+Result: exit 4. Compose had reported both relay and Caddy healthy, but the
+test's immediate single HTTP request failed before reaching the topology
+transition:
+
+```text
+[ERROR] Caddy proxy to relay on http://127.0.0.1:31871/_readiness failed
+```
+
+All exact-label disposable resources were then removed successfully.
+
+### Public-TLS transition integration green
+
+Command: `bash tests/integration/exposure_public_tls_test.sh`
+
+Result: exit 0. A bounded proxy-readiness poll proved Caddy routing, the
+public-to-local transition required explicit consent, Caddy was removed, the
+relay became loopback-only, and exact-label cleanup removed all six volumes.
+
+### Active-A upgrade recovery integration green
+
+Command: `bash tests/integration/upgrade_test.sh`
+
+Result: exit 0. The test seeded PostgreSQL, Redis, MinIO, and Git under immutable
+active A, checked out a target B with an invalid PostgreSQL digest, and observed
+the expected pull failure. The pre-upgrade archive embedded A's exact lock,
+the active lock remained byte-identical to A, A returned healthy, and the
+journal recorded `RECOVERED_ACTIVE`. Ordinary `up` was refused while that
+journal existed. Restoring the A-bound archive while B remained checked out
+cleared the journal and recovered all four sentinels, including Redis after a
+container restart; exact-label cleanup leaked no resources.

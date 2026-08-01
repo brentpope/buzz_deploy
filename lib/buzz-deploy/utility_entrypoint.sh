@@ -61,9 +61,19 @@ case "${operation}" in
       echo "MinIO credential file is unavailable" >&2
       exit 64
     fi
-    access_key="$(sed -n '1p' "${credential_file}")"
-    secret_key="$(sed -n '2p' "${credential_file}")"
-    bucket="$(sed -n '3p' "${credential_file}")"
+    access_key=
+    secret_key=
+    bucket=
+    extra_line=
+    {
+      IFS= read -r access_key || exit 64
+      IFS= read -r secret_key || exit 64
+      IFS= read -r bucket || exit 64
+      if IFS= read -r extra_line; then
+        echo "MinIO credential file has unexpected additional content" >&2
+        exit 64
+      fi
+    } < "${credential_file}"
     if [ -z "${access_key}" ] || [ -z "${secret_key}" ] || [ -z "${bucket}" ]; then
       echo "MinIO credential file is incomplete" >&2
       exit 64
