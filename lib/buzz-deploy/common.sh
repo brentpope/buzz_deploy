@@ -67,9 +67,12 @@ die() {
   local code="$1"
   shift
   log_err "$*"
+  local held_lock_depth="${OP_LOCK_DEPTH:-0}"
   OP_LOCK_DEPTH=0
-  if [[ -f "${LOCK_FILE}" ]]; then
-    flock -u "${LOCK_FD}" 2>/dev/null || true
+  if [[ ${held_lock_depth} -gt 0 ]]; then
+    if ! flock -u "${LOCK_FD}"; then
+      log_err "Operation lock cleanup failed while handling the primary failure."
+    fi
   fi
   exit "${code}"
 }
@@ -164,7 +167,10 @@ release_op_lock() {
     OP_LOCK_DEPTH=$((OP_LOCK_DEPTH - 1))
     if [[ "${OP_LOCK_DEPTH}" -eq 0 ]]; then
       if [[ -f "${LOCK_FILE}" ]]; then
-        flock -u "${LOCK_FD}" 2>/dev/null || true
+        if ! flock -u "${LOCK_FD}"; then
+          log_err "Operation lock cleanup failed."
+          return 4
+        fi
       fi
     fi
   fi
@@ -302,7 +308,7 @@ for ut_name, details in utilities.items():
 
 expected_capabilities = {
     "filesystem": {"sh", "tar", "sha256sum", "mkdir", "cp", "rm", "install", "chown", "chmod", "preserve_ownership_mode"},
-    "minio_client": {"sh", "sed", "mc"},
+    "minio_client": {"sh", "mc"},
 }
 for ut_name, expected in expected_capabilities.items():
     details = utilities[ut_name]

@@ -33,7 +33,7 @@ FILESYSTEM_CAPABILITIES = {
     "sh", "tar", "sha256sum", "mkdir", "cp", "rm", "install", "chown", "chmod",
     "preserve_ownership_mode",
 }
-MINIO_CLIENT_CAPABILITIES = {"sh", "sed", "mc"}
+MINIO_CLIENT_CAPABILITIES = {"sh", "mc"}
 
 LOCAL_REQUIRED_MEMBERS = {
     "manifest.json",

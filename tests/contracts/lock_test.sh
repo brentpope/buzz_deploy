@@ -33,12 +33,18 @@ for svc in required_services:
     assert "linux/amd64" in platforms and "linux/arm64" in platforms, f"{svc} platforms must include linux/amd64 and linux/arm64"
 
 utilities = lock.get("utilities", {})
-for ut_key in ["filesystem", "minio_client"]:
+expected_utility_capabilities = {
+    "filesystem": {"sh", "tar", "sha256sum", "mkdir", "cp", "rm", "install", "chown", "chmod", "preserve_ownership_mode"},
+    "minio_client": {"sh", "mc"},
+}
+for ut_key, expected_capabilities in expected_utility_capabilities.items():
     assert ut_key in utilities, f"utility {ut_key} missing from lock utilities"
     runtime = utilities[ut_key].get("runtime", "")
     assert "@sha256:" in runtime, f"{ut_key} runtime missing digest: {runtime}"
     platforms = utilities[ut_key].get("platforms", [])
     assert "linux/amd64" in platforms and "linux/arm64" in platforms
+    capabilities = utilities[ut_key].get("capabilities", [])
+    assert len(capabilities) == len(expected_capabilities) and set(capabilities) == expected_capabilities, f"{ut_key} capability set is not exact: {capabilities}"
 
 print("OK: Lock file schema, Compose services, and utility digest pins verified.")
 '

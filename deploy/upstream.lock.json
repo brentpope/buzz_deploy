@@ -88,7 +88,6 @@
             "capability_version": 1,
             "capabilities": [
                 "sh",
-                "sed",
                 "mc"
             ]
     }

@@ -504,3 +504,41 @@ journal recorded `RECOVERED_ACTIVE`. Ordinary `up` was refused while that
 journal existed. Restoring the A-bound archive while B remained checked out
 cleared the journal and recovered all four sentinels, including Redis after a
 container restart; exact-label cleanup leaked no resources.
+
+### Exact utility capability provenance red
+
+Command: `bash tests/contracts/lock_test.sh`
+
+Result: exit 1. The runtime failure had proved the pinned MinIO client does not
+contain `sed`, but the lock still claimed that capability:
+
+```text
+AssertionError: minio_client capability set is not exact: ['sh', 'sed', 'mc']
+```
+
+### Operation-lock cleanup reporting red
+
+Command: `bash tests/unit/common_test.sh`
+
+Result: exit 1. A fixture `flock -u` failure was discarded by explicit lock
+release:
+
+```text
+FAIL: Explicit operation-lock release suppressed its cleanup failure.
+status=0 output=
+```
+
+### Exact capability and operation-lock cleanup green
+
+Commands:
+
+```text
+bash tests/unit/common_test.sh
+bash tests/contracts/lock_test.sh
+bash tests/unit/archive_protocol_test.sh
+```
+
+Result: all exited 0. The exact MinIO client capability set now reflects the
+runtime-proven `sh` and `mc` surface. Explicit unlock failures return 4, while
+unlock failures during an existing failure are reported without replacing the
+primary exit status.
