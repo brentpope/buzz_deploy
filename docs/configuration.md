@@ -2,6 +2,15 @@
 
 `buzz_deploy` provides an interactive onboarding CLI (`./buzz-deploy init`) and static preflight checker (`./buzz-deploy doctor`).
 
+## Owner Identity
+
+During `./buzz-deploy init` you can **Generate a new Nostr owner identity** or import an existing 64-hex public key.
+
+- **Generate**: Creates a secp256k1 keypair via OpenSSL. The private scalar is written atomically to `.buzz-deploy/owner-key.hex` with mode `0600`. This recovery file is critical — store it securely off-host. The private key is never placed in `deploy/compose/.env` or printed to standard output.
+- **Import**: Supply an existing 64-character hex Nostr public key. The corresponding private key stays with your external signer or wallet; this wrapper never receives it.
+
+Either mode produces a `RELAY_OWNER_PUBKEY` entry in `.env`. The current CLI is an operator onboarding wizard for one private/local Buzz test stack, not a customer portal.
+
 ## Exposure Modes
 
 1. **`local` (Default)**:

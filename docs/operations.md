@@ -4,7 +4,7 @@
 
 | Command | Purpose | Safety boundary |
 | --- | --- | --- |
-| `./buzz-deploy init` | Create mode `0600` configuration and secrets | Public TLS requires `--accept-public-exposure` |
+| `./buzz-deploy init` | Create mode `0600` configuration and secrets; generate or import Nostr owner identity | Public TLS requires `--accept-public-exposure` |
 | `./buzz-deploy reconfigure` | Change local configuration | Requires stable active state; public to local requires `--confirm-local-transition` |
 | `./buzz-deploy doctor --static` | Validate host-side contracts | No Docker mutation |
 | `./buzz-deploy doctor --docker` | Validate Docker/Compose and locked images | Read-only probes plus disposable utility runs |

@@ -18,8 +18,10 @@
 
 ## Quick Start
 
+No third-party API key is required. Base local Buzz needs no domain, DNS, firewall, or public TLS.
+
 ```bash
-# Onboard interactively
+# Onboard interactively (generates or imports a Nostr owner identity)
 ./buzz-deploy init
 
 # Run static preflight check
@@ -29,6 +31,8 @@
 ./buzz-deploy up
 ```
 
+During `init` you can **Generate a new Nostr owner identity** or import an existing 64-hex public key. A generated owner private scalar is stored only in a local mode-`0600` recovery file and is never copied to the Compose `.env` or printed to standard output.
+
 ## Documentation
 
 - [Configuration Guide](docs/configuration.md)
@@ -37,6 +41,7 @@
 - [Upgrade Guide](docs/upgrades.md)
 - [Threat Model](docs/threat-model.md)
 - [Upstream Maintenance](docs/upstream-maintenance.md)
+- [Tenant Farm Phase](docs/tenant-farm-phase.md)
 
 ## License
 
