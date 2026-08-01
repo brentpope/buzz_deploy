@@ -207,6 +207,58 @@ is_valid_hex64() {
   [[ "${val}" =~ ^[0-9a-fA-F]{64}$ ]]
 }
 
+# Generate secp256k1 Nostr owner keypair using OpenSSL
+# Returns "private_hex:public_hex" (each 64-lowercase-hex chars)
+# Never logs private material; cleans temp files on all paths
+generate_nostr_owner_keypair() (
+  local tmpdir
+  umask 077
+  tmpdir="$(mktemp -d)" || die 4 "mktemp failed"
+  trap 'rm -rf "${tmpdir}" 2>/dev/null || true' EXIT
+
+  local key_pem="${tmpdir}/key.pem"
+  openssl ecparam -name secp256k1 -genkey -noout -out "${key_pem}" 2>/dev/null || {
+    die 4 "OpenSSL secp256k1 key generation failed"
+  }
+
+  local key_text
+  key_text="$(openssl ec -in "${key_pem}" -text -noout 2>/dev/null)" || {
+    die 4 "OpenSSL ec -text failed to parse generated secp256k1 key"
+  }
+
+  local priv_raw
+  priv_raw="$(echo "${key_text}" | sed -n '/^priv:/,/^pub:/p' | sed '1d;$d' | tr -d ' \t\n:')"
+
+  local pub_raw
+  pub_raw="$(echo "${key_text}" | sed -n '/^pub:/,/^ASN1/p' | sed '1d;$d' | tr -d ' \t\n:')"
+
+  if [[ -z "${priv_raw}" || -z "${pub_raw}" ]]; then
+    die 4 "Failed to parse OpenSSL secp256k1 key output: empty private or public key material"
+  fi
+
+  local private_hex="${priv_raw,,}"
+  local public_hex="${pub_raw,,}"
+
+  if [[ ${#private_hex} -eq 66 && "${private_hex:0:2}" == "00" ]]; then
+    private_hex="${private_hex:2}"
+  fi
+
+  if ! is_valid_hex64 "${private_hex}"; then
+    die 4 "Parsed private scalar invalid: expected 64 hex chars, got ${#private_hex}"
+  fi
+
+  if [[ "${public_hex:0:2}" != "04" ]]; then
+    die 4 "Unsupported public key format: expected 04 (uncompressed) prefix"
+  fi
+  public_hex="${public_hex:2:64}"
+
+  if ! is_valid_hex64 "${public_hex}"; then
+    die 4 "Parsed x-only public key invalid: expected 64 hex chars, got ${#public_hex}"
+  fi
+
+  echo "${private_hex}:${public_hex}"
+)
+
 # Redact secret patterns from input stream / text
 redact_secrets() {
   sed -E \
