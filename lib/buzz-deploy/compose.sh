@@ -56,17 +56,14 @@ clear_runtime_lock_override() {
   UTILITY_LOCK_FILE_OVERRIDE=""
 }
 
-# Project name (fixed to buzz-prod in production; overridable ONLY in test mode)
-if [[ "${BUZZ_TEST_MODE:-0}" == "1" && -n "${BUZZ_PROJECT_NAME:-}" ]]; then
-  PROJECT_NAME="${BUZZ_PROJECT_NAME}"
-else
-  PROJECT_NAME="buzz-prod"
-fi
+# This literal is patched only inside a copied installation by the test-only
+# launcher. The production CLI removes all ambient project overrides.
+PROJECT_NAME="buzz-prod"
 
 # Returns array of docker compose file flags in fixed required order
 build_compose_args() {
   local mode="$1"
-  local env_file="${2:-${BUZZ_COMPOSE_ENV_FILE:-${REPO_ROOT}/deploy/compose/.env}}"
+  local env_file="${2:-${REPO_ROOT}/deploy/compose/.env}"
   local base_compose="${REPO_ROOT}/deploy/compose/compose.yml"
   local images_override="${REPO_ROOT}/deploy/overrides/compose.images.yml"
   local caddy_images_override="${REPO_ROOT}/deploy/overrides/compose.caddy.images.yml"
@@ -134,7 +131,7 @@ run_docker_compose() {
 
   verify_provenance_and_locks
 
-  local env_file="${BUZZ_COMPOSE_ENV_FILE:-${REPO_ROOT}/deploy/compose/.env}"
+  local env_file="${REPO_ROOT}/deploy/compose/.env"
   parse_env_file "${env_file}"
   validate_env_map
   local mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
@@ -156,9 +153,6 @@ run_docker_compose() {
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
     DOCKER_DEFAULT_PLATFORM="${platform}" \
     BUZZ_DOCKER_PLATFORM="${platform}" \
-    BUZZ_TEST_MODE="${BUZZ_TEST_MODE:-0}" \
-    BUZZ_PROJECT_NAME="${BUZZ_PROJECT_NAME:-}" \
-    BUZZ_COMPOSE_ENV_FILE="${BUZZ_COMPOSE_ENV_FILE:-}" \
     GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
     docker compose "${COMPOSE_CMD_ARGS[@]}" "$@"
 }

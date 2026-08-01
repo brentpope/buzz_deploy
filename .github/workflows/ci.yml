@@ -56,5 +56,5 @@ jobs:
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
 
-      - name: Verify arm64 multi-platform execution under QEMU
+      - name: Verify arm64 execution in a dedicated Docker data root
         run: RUN_ARM64_TEST=1 ./tests/integration/arm64_emulation_test.sh

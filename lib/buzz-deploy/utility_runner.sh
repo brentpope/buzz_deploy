@@ -4,7 +4,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${REPO_ROOT:-$(cd -P "${SCRIPT_DIR}/../.." && pwd)}"
+if [[ -z "${REPO_ROOT+x}" ]]; then
+  REPO_ROOT="$(cd -P "${SCRIPT_DIR}/../.." && pwd)"
+fi
 # shellcheck source=lib/buzz-deploy/common.sh
 source "${SCRIPT_DIR}/common.sh"
 # shellcheck source=lib/buzz-deploy/env.sh
@@ -36,7 +38,7 @@ EOF
 
 resolve_compose_config_json() {
   local mode="$1"
-  local env_file="${2:-${BUZZ_COMPOSE_ENV_FILE:-${REPO_ROOT}/deploy/compose/.env}}"
+  local env_file="${2:-${REPO_ROOT}/deploy/compose/.env}"
 
   if ! command -v docker >/dev/null 2>&1; then
     die 3 "Docker executable not found on host."
@@ -60,9 +62,6 @@ resolve_compose_config_json() {
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
     DOCKER_DEFAULT_PLATFORM="${platform}" \
     BUZZ_DOCKER_PLATFORM="${platform}" \
-    BUZZ_TEST_MODE="${BUZZ_TEST_MODE:-0}" \
-    BUZZ_PROJECT_NAME="${BUZZ_PROJECT_NAME:-}" \
-    BUZZ_COMPOSE_ENV_FILE="${BUZZ_COMPOSE_ENV_FILE:-}" \
     docker compose "${COMPOSE_CMD_ARGS[@]}" config --format json 2>/dev/null)" || die 4 "Failed to render Docker Compose configuration."
 
   printf "%s" "${json_out}"

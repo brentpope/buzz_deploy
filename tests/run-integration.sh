@@ -16,7 +16,6 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 3
 fi
 
-export BUZZ_TEST_MODE=1
 export RUN_ARM64_TEST=1
 
 FAILED_TESTS=()

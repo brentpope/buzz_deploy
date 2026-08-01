@@ -7,7 +7,17 @@ VERSION="1.0.0"
 
 # Determine repository root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export REPO_ROOT="${REPO_ROOT:-${SCRIPT_DIR}}"
+
+# Production routing is installation-local and cannot be redirected through
+# ambient test variables or caller-supplied state/config roots.
+unset REPO_ROOT STATE_DIR LOCK_FILE PROJECT_NAME
+unset BUZZ_TEST_MODE BUZZ_PROJECT_NAME BUZZ_COMPOSE_ENV_FILE
+unset _BUZZ_INTERNAL_RUNTIME_OVERRIDE _BUZZ_INTERNAL_CADDY_RUNTIME_OVERRIDE
+unset UTILITY_LOCK_FILE_OVERRIDE
+readonly REPO_ROOT="${SCRIPT_DIR}"
+readonly STATE_DIR="${REPO_ROOT}/.buzz-deploy"
+readonly LOCK_FILE="${STATE_DIR}/operation.lock"
+export REPO_ROOT STATE_DIR LOCK_FILE
 
 source "${REPO_ROOT}/lib/buzz-deploy/common.sh"
 source "${REPO_ROOT}/lib/buzz-deploy/env.sh"

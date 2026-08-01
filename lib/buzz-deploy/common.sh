@@ -15,9 +15,15 @@ resolve_repo_root() {
   cd -P "$(dirname "$(dirname "$(dirname "${source}")")")" && pwd
 }
 
-REPO_ROOT="${REPO_ROOT:-$(resolve_repo_root)}"
-: "${STATE_DIR:=${REPO_ROOT}/.buzz-deploy}"
-: "${LOCK_FILE:=${STATE_DIR}/operation.lock}"
+if [[ -z "${REPO_ROOT+x}" ]]; then
+  REPO_ROOT="$(resolve_repo_root)"
+fi
+if [[ -z "${STATE_DIR+x}" ]]; then
+  STATE_DIR="${REPO_ROOT}/.buzz-deploy"
+fi
+if [[ -z "${LOCK_FILE+x}" ]]; then
+  LOCK_FILE="${STATE_DIR}/operation.lock"
+fi
 
 log_info() {
   echo "[INFO] $*"

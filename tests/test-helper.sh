@@ -20,7 +20,6 @@ setup_test_env() {
   export REPO_ROOT="${repo_dst}"
   export STATE_DIR="${repo_dst}/.buzz-deploy"
   export LOCK_FILE="${STATE_DIR}/operation.lock"
-  export BUZZ_TEST_MODE=1
 }
 
 hide_docker() {

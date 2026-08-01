@@ -6,6 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${SCRIPT_DIR}/tests/test-helper.sh"
 source "${SCRIPT_DIR}/tests/integration/docker_test_helpers.sh"
+source "${SCRIPT_DIR}/tests/integration/test_launcher.sh"
 
 echo "=== Running Disposable Docker Integration: Upgrade Failure Drill ==="
 
@@ -34,13 +35,9 @@ trap cleanup_docker_resources EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-cp -r "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/buzz-deploy" "${TEST_WORKDIR}/"
-chmod +x "${TEST_WORKDIR}/buzz-deploy" "${TEST_WORKDIR}/lib/buzz-deploy/"*.sh
+create_test_installation "${DISPOSABLE_PROJECT}" "${TEST_WORKDIR}"
 
 VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-
-export BUZZ_TEST_MODE=1
-export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
 
 (
   cd "${TEST_WORKDIR}"
