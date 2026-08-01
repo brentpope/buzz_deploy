@@ -308,3 +308,78 @@ bash tests/unit/lifecycle_test.sh
 
 The protected state schema is now v2 and binds the fixed Docker project name to
 the mode/consent record used by the central guard.
+
+### Production test-routing isolation red
+
+Command: `bash tests/unit/cli_test.sh`
+
+Result: exit 1. With `BUZZ_TEST_MODE=1` and a hostile disposable project value,
+the production CLI emitted:
+
+```text
+docker compose -p buzz-disp-hostile ... up -d --wait
+FAIL: Production CLI must retain fixed project identity
+```
+
+The subsequent table entry also requires ambient `REPO_ROOT` and `STATE_DIR` to
+be ignored by the production dispatcher.
+
+### Copied-root test launcher red
+
+Command: `bash tests/unit/test_launcher_test.sh`
+
+Result: exit 1 because the baseline had no separate test launcher:
+
+```text
+tests/integration/test_launcher.sh: No such file or directory
+```
+
+### arm64 shared-daemon isolation red
+
+Command: `bash tests/contracts/arm64_isolation_test.sh`
+
+Result: exit 1 without running Docker. The static contract found the exact
+shared-cache mutation in the baseline arm64 gate:
+
+```text
+88: subprocess.run(["docker", "image", "rm", "-f", rt], capture_output=True)
+FAIL: arm64 gate contains shared-daemon image removal
+```
+
+### Production/test routing isolation green
+
+Commands:
+
+```text
+bash tests/unit/cli_test.sh
+bash tests/unit/test_launcher_test.sh
+```
+
+Result: both exited 0. Production ignored hostile root/state/test/project
+variables and retained `buzz-prod`. The launcher copied the installation,
+generated `buzz-disp-launcher-unit` inside that copy, stored state/config under
+the copy, and ignored hostile `BUZZ_PROJECT_NAME=buzz-prod`.
+
+### arm64 isolated-daemon green
+
+Commands:
+
+```text
+bash tests/contracts/arm64_isolation_test.sh
+bash tests/integration/arm64_emulation_test.sh
+```
+
+Result: both exited 0. The runtime gate started a dedicated daemon at a unique
+`/tmp/buzz-isolated-dockerd.*` socket/data/exec root using `vfs`, executed relay,
+PostgreSQL, Redis, MinIO, MinIO client/init, Caddy, and filesystem images as
+arm64 under registered QEMU, rendered the arm64 topology, and reported:
+
+```text
+OK: All locked runtime & utility images executed under arm64 QEMU successfully.
+[ISOLATION] Shared Docker image IDs are unchanged.
+PASS: QEMU arm64 container execution probes and topology render verified ...
+```
+
+Post-run forensic queries found no isolated data-root directory, no matching
+daemon process, no shared-daemon containers or Compose networks, and only the
+four pre-existing `buzz-test-debug` volumes.

@@ -21,4 +21,27 @@ assert_status 2 "${SCRIPT_DIR}/buzz-deploy" unknown-command
 # 4. Test no args exits with 2
 assert_status 2 "${SCRIPT_DIR}/buzz-deploy"
 
+# 5. Production CLI routing must ignore all legacy test/project/root variables.
+setup_test_env
+setup_mock_docker
+FAKE_REPO="${TEST_TMPDIR}/repo"
+VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+(
+  cd "${FAKE_REPO}"
+  ./buzz-deploy init --non-interactive --mode local --owner-pubkey "${VALID_PUBKEY}"
+)
+: > "${TEST_TMPDIR}/bin/mutations"
+(
+  cd "${FAKE_REPO}"
+  BUZZ_TEST_MODE=1 BUZZ_PROJECT_NAME=buzz-disp-hostile ./buzz-deploy up
+)
+ROUTING_ARGS="$(cat "${TEST_TMPDIR}/bin/mutations")"
+assert_contains "${ROUTING_ARGS}" "-p buzz-prod" "Production CLI must retain fixed project identity"
+assert_not_contains "${ROUTING_ARGS}" "buzz-disp-hostile" "Ambient test project redirected production CLI"
+
+assert_status 0 env REPO_ROOT=/tmp/buzz-hostile-root STATE_DIR=/tmp/buzz-hostile-state \
+  BUZZ_TEST_MODE=1 BUZZ_PROJECT_NAME=buzz-disp-hostile \
+  "${FAKE_REPO}/buzz-deploy" version
+teardown_test_env
+
 echo "PASS: CLI dispatcher unit tests verified."
