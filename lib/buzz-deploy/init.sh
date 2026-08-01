@@ -88,6 +88,10 @@ run_init() {
 
   acquire_op_lock
 
+  if [[ ${reconfigure} -eq 1 ]]; then
+    require_stable_active_deployment "reconfigure"
+  fi
+
   if [[ -f "${env_file}" && ${reconfigure} -eq 0 ]]; then
     die 4 "Configuration file ${env_file} already exists. Use 'buzz-deploy reconfigure' to update settings."
   fi
@@ -272,7 +276,8 @@ EOF
 EXPOSURE_MODE=${mode}
 PUBLIC_EXPOSURE_ACCEPTED=${public_accepted}
 INITIALIZED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-SCHEMA_VERSION=1
+SCHEMA_VERSION=2
+PROJECT_NAME=${PROJECT_NAME:-buzz-prod}
 EOF
 )
 

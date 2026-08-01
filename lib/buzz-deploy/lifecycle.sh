@@ -43,36 +43,7 @@ validate_active_lock_before_up() {
     # Initial up required
     return 1
   else
-    local check_match=0
-    python3 - "${repo_lock}" "${active_lock}" << 'EOF' || check_match=$?
-import json, sys
-
-repo_path = sys.argv[1]
-active_path = sys.argv[2]
-
-try:
-    with open(repo_path) as f:
-        repo = json.load(f)
-    with open(active_path) as f:
-        active = json.load(f)
-except Exception:
-    sys.exit(1)
-
-if repo.get("schema") != 2 or active.get("schema") != 2:
-    sys.exit(1)
-
-if repo != active:
-    sys.exit(2)
-
-sys.exit(0)
-EOF
-
-    if [[ ${check_match} -eq 1 ]]; then
-      die 4 "Active deployment lock (${active_lock}) is corrupt or invalid."
-    elif [[ ${check_match} -eq 2 ]]; then
-      die 4 "Active deployment lock (${active_lock}) diverges from repository lock (${repo_lock}). Ordinary 'up' refused. Run './buzz-deploy upgrade apply' to perform a managed upgrade."
-    fi
-
+    require_stable_active_deployment "up"
     return 0
   fi
 }
@@ -85,7 +56,7 @@ run_up() {
   log_info "Starting Buzz deployment stack..."
   if ! run_docker_compose up -d --wait; then
     if [[ ${is_initial} -eq 1 ]]; then
-      rm -f "${STATE_DIR}/active-lock.json" 2>/dev/null || true
+      rm -f -- "${STATE_DIR}/active-lock.json" || die 4 "Initial start failed and active lock cleanup also failed."
     fi
     die 4 "Failed to start stack or pass container readiness checks."
   fi
@@ -103,6 +74,7 @@ run_up() {
 
 run_down() {
   acquire_op_lock
+  require_stable_active_deployment "down"
   log_info "Stopping Buzz deployment stack (preserving persistent volumes)..."
   # Crucial safety rule: NEVER add --volumes flag
   run_docker_compose down
@@ -112,7 +84,7 @@ run_down() {
 
 run_restart() {
   acquire_op_lock
-  validate_active_lock_before_up || true
+  require_stable_active_deployment "restart"
   log_info "Reconciling and restarting Buzz deployment stack..."
   run_docker_compose up -d --wait --force-recreate --remove-orphans
   log_info "Stack reconciled and restarted."
@@ -125,6 +97,7 @@ run_status() {
 
 run_migrate() {
   acquire_op_lock
+  require_stable_active_deployment "migrate"
   log_info "Running database migrations..."
   run_docker_compose exec -T relay /usr/local/bin/buzz-admin migrate
   log_info "Migrations applied successfully."

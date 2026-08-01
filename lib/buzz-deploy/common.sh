@@ -361,3 +361,105 @@ EOF
     die 4 "Provenance verification failed with status ${check_result}"
   fi
 }
+
+# Central invariant for every state-changing operation after first activation.
+# The operation name controls only explicit recovery transitions where
+# repository target B may differ from immutable active A.
+require_stable_active_deployment() {
+  local operation="$1"
+  local repo_lock="${REPO_ROOT}/deploy/upstream.lock.json"
+  local active_lock="${STATE_DIR}/active-lock.json"
+  local env_file="${REPO_ROOT}/deploy/compose/.env"
+  local state_file="${STATE_DIR}/state.env"
+
+  verify_provenance_and_locks
+  ensure_state_dir
+
+  local required_file
+  for required_file in "${active_lock}" "${env_file}" "${state_file}"; do
+    if [[ ! -f "${required_file}" || -L "${required_file}" ]]; then
+      die 4 "${operation} requires stable deployment file: ${required_file}"
+    fi
+  done
+  if ! python3 "${REPO_ROOT}/lib/buzz-deploy/archive_protocol.py" validate-lock --lock-file "${active_lock}" >/dev/null; then
+    die 4 "${operation} refused: active deployment lock is corrupt or has non-exact provenance membership."
+  fi
+
+  local restore_journal="${STATE_DIR}/restore-in-progress.json"
+  local upgrade_journal="${STATE_DIR}/upgrade-in-progress.json"
+  if [[ -e "${restore_journal}" ]]; then
+    die 4 "${operation} refused while a restore transaction is incomplete: ${restore_journal}"
+  fi
+  if [[ -e "${upgrade_journal}" ]]; then
+    local upgrade_phase=""
+    if [[ "${operation}" == "restore" ]]; then
+      if ! upgrade_phase="$(python3 -c 'import json,sys; value=json.load(open(sys.argv[1])); phase=value.get("phase"); assert isinstance(phase,str); print(phase)' "${upgrade_journal}")"; then
+        die 4 "restore refused: upgrade journal is corrupt."
+      fi
+      if [[ "${upgrade_phase}" != "RECOVERED_ACTIVE" ]]; then
+        die 4 "restore refused: upgrade recovery has not returned to stable active A."
+      fi
+    else
+      die 4 "${operation} refused while an upgrade transaction is incomplete: ${upgrade_journal}"
+    fi
+  fi
+
+  case "${operation}" in
+    upgrade|upgrade-backup|restore)
+      ;;
+    *)
+      if ! cmp -s "${active_lock}" "${repo_lock}"; then
+        die 4 "${operation} refused: active deployment lock diverges from repository provenance."
+      fi
+      ;;
+  esac
+
+  parse_env_file "${env_file}"
+  validate_env_map
+  local configured_mode="${PARSED_ENV[EXPOSURE_MODE]}"
+  if ! python3 - "${state_file}" "${configured_mode}" "${PROJECT_NAME:-buzz-prod}" <<'EOF'; then
+import sys
+state = {}
+with open(sys.argv[1]) as source:
+    for line in source:
+        line = line.rstrip("\n")
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise SystemExit(1)
+        key, value = line.split("=", 1)
+        if key in state:
+            raise SystemExit(1)
+        state[key] = value
+expected = {"EXPOSURE_MODE", "PUBLIC_EXPOSURE_ACCEPTED", "INITIALIZED_AT", "SCHEMA_VERSION", "PROJECT_NAME"}
+if set(state) != expected:
+    raise SystemExit(1)
+if state["SCHEMA_VERSION"] != "2" or state["EXPOSURE_MODE"] != sys.argv[2] or state["PROJECT_NAME"] != sys.argv[3]:
+    raise SystemExit(1)
+if state["PUBLIC_EXPOSURE_ACCEPTED"] not in {"true", "false"}:
+    raise SystemExit(1)
+if sys.argv[2] == "public-tls" and state["PUBLIC_EXPOSURE_ACCEPTED"] != "true":
+    raise SystemExit(1)
+EOF
+    die 4 "${operation} refused: local state/config/project identity is corrupt or divergent."
+  fi
+
+  case "${operation}" in
+    migrate|members-add|members-remove|backup|upgrade|upgrade-backup|reconfigure)
+      local running_services
+      if ! running_services="$(run_docker_compose ps --services --filter status=running)"; then
+        die 4 "${operation} refused: active deployment readiness could not be queried."
+      fi
+      local required_service
+      local -a required_services=(relay postgres redis minio)
+      if [[ "${configured_mode}" == "public-tls" ]]; then
+        required_services+=(caddy)
+      fi
+      for required_service in "${required_services[@]}"; do
+        if ! grep -Fxq "${required_service}" <<< "${running_services}"; then
+          die 4 "${operation} refused: active service '${required_service}' is not running."
+        fi
+      done
+      ;;
+  esac
+}

@@ -181,6 +181,7 @@ JSON
     echo "redis"
     echo "minio"
     echo "relay"
+    echo "caddy"
     exit 0
   fi
   if [[ "${args}" == *"exec -T postgres pg_dump"* ]]; then

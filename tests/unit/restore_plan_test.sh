@@ -59,7 +59,7 @@ rm -f "${PUBLIC_REPO}/deploy/compose/.env" "${PUBLIC_REPO}/.buzz-deploy/state.en
 (
   cd "${PUBLIC_REPO}"
   env -u REPO_ROOT -u STATE_DIR -u LOCK_FILE \
-    ./buzz-deploy init --reconfigure --non-interactive --mode public-tls \
+    ./buzz-deploy init --non-interactive --mode public-tls \
     --owner-pubkey "${VALID_PUBKEY}" --domain buzz.example.com \
     --accept-public-exposure
 )

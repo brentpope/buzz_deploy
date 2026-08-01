@@ -292,3 +292,19 @@ its mocked Docker operation in healthy state.
 ```text
 PASS: Lifecycle unit tests passed.
 ```
+
+Guard compatibility run (all exit 0):
+
+```text
+bash tests/unit/init_test.sh
+bash tests/unit/restore_plan_test.sh
+bash tests/unit/backup_test.sh
+bash tests/unit/restore_preflight_test.sh
+bash tests/unit/restore_test.sh
+bash tests/unit/upgrade_test.sh
+bash tests/unit/members_test.sh
+bash tests/unit/lifecycle_test.sh
+```
+
+The protected state schema is now v2 and binds the fixed Docker project name to
+the mode/consent record used by the central guard.

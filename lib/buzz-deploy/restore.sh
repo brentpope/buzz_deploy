@@ -63,7 +63,7 @@ run_restore() {
   fi
 
   acquire_op_lock
-  verify_provenance_and_locks
+  require_stable_active_deployment "restore"
 
   local current_env="${REPO_ROOT}/deploy/compose/.env"
   if [[ ! -f "${current_env}" || -L "${current_env}" ]]; then

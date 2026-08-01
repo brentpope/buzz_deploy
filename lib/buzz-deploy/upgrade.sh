@@ -114,7 +114,7 @@ run_upgrade_apply() {
   fi
 
   acquire_op_lock
-  verify_provenance_and_locks
+  require_stable_active_deployment "upgrade"
 
   local repo_lock="${REPO_ROOT}/deploy/upstream.lock.json"
   local active_lock="${STATE_DIR}/active-lock.json"

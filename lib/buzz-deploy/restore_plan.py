@@ -44,8 +44,8 @@ def parse_state(state_dir):
         if key in state:
             raise ValueError(f"Local deployment state contains duplicate key '{key}'")
         state[key] = value
-    expected_keys = {"EXPOSURE_MODE", "PUBLIC_EXPOSURE_ACCEPTED", "INITIALIZED_AT", "SCHEMA_VERSION"}
-    if set(state) != expected_keys or state.get("SCHEMA_VERSION") != "1":
+    expected_keys = {"EXPOSURE_MODE", "PUBLIC_EXPOSURE_ACCEPTED", "INITIALIZED_AT", "SCHEMA_VERSION", "PROJECT_NAME"}
+    if set(state) != expected_keys or state.get("SCHEMA_VERSION") != "2":
         raise ValueError("Local deployment state schema is invalid")
     if state["EXPOSURE_MODE"] not in ALLOWED_MODES:
         raise ValueError("Local deployment state exposure mode is invalid")
@@ -89,6 +89,8 @@ def build_plan(args):
     state = parse_state(args.state_dir)
     if state["EXPOSURE_MODE"] != args.mode:
         raise ValueError("Local state mode does not match local configuration mode")
+    if state["PROJECT_NAME"] != args.project:
+        raise ValueError("Local state project identity does not match the requested plan")
 
     durable_public_consent = state["PUBLIC_EXPOSURE_ACCEPTED"] == "true"
     if args.mode == "public-tls":

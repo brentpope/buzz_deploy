@@ -105,6 +105,15 @@ run_backup_create() {
   acquire_op_lock
   verify_provenance_and_locks
 
+  if [[ -n "${supplied_active_lock}" ]]; then
+    require_stable_active_deployment "upgrade-backup"
+    if ! cmp -s "${supplied_active_lock}" "${STATE_DIR}/active-lock.json"; then
+      die 4 "Supplied backup lock snapshot does not match immutable active A."
+    fi
+  else
+    require_stable_active_deployment "backup"
+  fi
+
   local backup_lock_file
   if [[ -n "${supplied_active_lock}" ]]; then
     backup_lock_file="${supplied_active_lock}"

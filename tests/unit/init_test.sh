@@ -54,6 +54,11 @@ fi
 assert_status 4 bash -c "cd ${FAKE_REPO} && REPO_ROOT=${FAKE_REPO} ./buzz-deploy init --non-interactive --mode local --owner-pubkey ${VALID_PUBKEY}"
 
 # 3. Test reconfigure preserves existing non-secret options
+setup_mock_docker
+(
+  cd "${FAKE_REPO}"
+  ./buzz-deploy up
+)
 (
   cd "${FAKE_REPO}"
   ./buzz-deploy reconfigure --non-interactive --owner-pubkey "${VALID_PUBKEY}"

@@ -88,6 +88,7 @@ run_members_add() {
   fi
 
   acquire_op_lock
+  require_stable_active_deployment "members-add"
   guard_same_second_collision
   log_info "Adding member ${pubkey} with role ${role}..."
   run_docker_compose exec -T relay /usr/local/bin/buzz-admin add-member --pubkey "${pubkey}" --role "${role}"
@@ -108,6 +109,7 @@ run_members_remove() {
   fi
 
   acquire_op_lock
+  require_stable_active_deployment "members-remove"
   guard_same_second_collision
   log_info "Removing member ${pubkey}..."
   run_docker_compose exec -T relay /usr/local/bin/buzz-admin remove-member --pubkey "${pubkey}"

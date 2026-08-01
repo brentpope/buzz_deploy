@@ -56,6 +56,7 @@ fi
   ./buzz-deploy reconfigure --non-interactive --mode public-tls \
     --owner-pubkey "${VALID_PUBKEY}" --domain buzz.example.com \
     --accept-public-exposure
+  ./buzz-deploy up
   ./buzz-deploy backup create --output "${PUBLIC_BACKUPS}"
   ./buzz-deploy reconfigure --non-interactive --mode local \
     --owner-pubkey "${VALID_PUBKEY}"
