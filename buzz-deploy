@@ -40,7 +40,7 @@ Usage:
 
 Commands:
   init          Initialize deployment configuration and secrets interactively or non-interactively
-  reconfigure   Update configuration parameters while preserving existing secrets
+  reconfigure   Update configuration (public-to-local requires --confirm-local-transition)
   doctor        Run preflight checks (--static or --docker)
   up            Start the stack in background and wait for health
   down          Stop the stack (preserves volumes)
@@ -50,7 +50,7 @@ Commands:
   members       Manage relay membership (add|remove|list)
   migrate       Run database migrations on active deployment
   backup        Create or verify backups (create --output /path | verify /path)
-  restore       Restore deployment from backup archive (--confirm-project buzz-prod)
+  restore       Restore archive (--confirm-project buzz-prod; public TLS also --allow-public-exposure)
   upgrade       Plan or apply upgrades (plan | apply --backup-dir /path)
   version       Display wrapper version
 

@@ -1,48 +1,68 @@
 # Testing and Quality Assurance Guide
 
-This document describes the test architecture and preflight verification gates for `buzz-deploy`.
+The test gates cover immutable vendor contracts, restore non-mutation,
+four-store recovery, active-A upgrade recovery, project isolation, and real
+arm64 execution.
 
-## Overview
-
-`buzz-deploy` uses a multi-tier testing strategy to ensure deployment safety, immutable vendor contracts, store recovery fidelity, and zero-mutation archive verification.
-
-## Test Tiers
-
-### 1. Static and Contract Suite (`./tests/run-static.sh`)
-
-- **Bash Syntax & Linting**: Validates script syntax (`bash -n`) across all CLI modules and test helpers.
-- **Upstream Bundle Contracts**: Verifies that all 6 vendored upstream files in `deploy/compose/` match their byte-identical SHA-256 hashes locked at commit `c9aa55505c544c608ff71648bbfd21b235637f19`.
-- **Lock File Contracts**: Enforces `deploy/upstream.lock.json` schema v2, ensuring only valid Compose services appear in `images` and digest-pinned utility images appear in `utilities`.
-- **Compose Topology Contracts**: Renders both `local` and `public-tls` Compose models and asserts `helper` is absent from all service sets.
-- **Unit Suite**: Exercises `utility_runner.sh`, `archive_protocol.py`, `lifecycle.sh`, `doctor.sh`, `backup.sh`, `restore.sh`, `upgrade.sh`, and `env.sh`.
-
-### 2. Disposable Docker Integration Suite (`./tests/run-integration.sh`)
-
-Every integration test runs in an isolated environment using:
-- A unique disposable project name (`buzz-ci-...` / `buzz-disp-...`)
-- High-port loopback bindings
-- Temporary state and backup directories
-- Automated cleanup traps registered before any Docker mutations (`docker compose down -v --remove-orphans`)
-
-Gates:
-- `fresh_local_test.sh`: Verifies local stack start, readiness health, loopback binding on high port, data persistence across restart, and clean shutdown.
-- `backup_restore_test.sh`: Seeds sentinel data across PostgreSQL, Redis (RDB snapshot), MinIO (`mc` API mirror), and Git. Performs quiesced backup, verifies archive protocol v2 preflight barrier, wipes live data, tests invalid archive non-mutation, restores, and validates sentinels post-restore.
-- `exposure_public_tls_test.sh`: Exercises public-tls mode with Caddy proxy routing, reconfigures back to local mode, and verifies Caddy container removal and loopback-only binding.
-- `upgrade_test.sh`: Verifies pre-upgrade backup creation, failed upgrade target handling, active lock preservation, upgrade journal creation, and refusal of ordinary `up` during indeterminate state.
-- `arm64_emulation_test.sh`: Probes `linux/arm64` container execution under QEMU for all locked runtime and utility images and renders full ARM64 Compose topology.
-
-## Execution Commands
+## Static and contract suite
 
 ```bash
-# Run host-safe static test suite
 ./tests/run-static.sh
-
-# Run complete disposable Docker integration suite
-./tests/run-integration.sh
-
-# Run static doctor check
-./buzz-deploy doctor --static
-
-# Run full Docker preflight doctor check
-./buzz-deploy doctor --docker
 ```
+
+The suite runs Bash syntax checks, ShellCheck when it is installed, vendored
+file/hash and exact lock-schema contracts, local/public Compose topology
+contracts, archive protocol tests, and all unit scripts. A local run explicitly
+reports when ShellCheck is unavailable; it must not be described as a lint pass
+in that case.
+
+## Disposable Docker integration suite
+
+```bash
+./tests/run-integration.sh
+```
+
+Each non-arm64 integration creates a copied installation root containing its
+own config and `.buzz-deploy` state, generates a validated `buzz-disp-*` Compose
+project, and uses high disposable ports. The production CLI ignores ambient
+test, project, repository-root, and state-root overrides. Exact project labels
+drive cleanup, and cleanup failures fail the test.
+
+The real Docker scripts prove:
+
+- `fresh_local_test.sh`: startup, health, loopback binding, volume persistence,
+  and zero-leak cleanup.
+- `backup_restore_test.sh`: secret-free utility metadata, exact archive v2,
+  three unsafe-archive zero-mutation cases, PostgreSQL/Redis/MinIO/Git restore,
+  and Redis AOF persistence after container recreation.
+- `exposure_public_tls_test.sh`: Caddy proxy routing, explicit public-to-local
+  consent, Caddy removal, and rendered loopback binding.
+- `upgrade_test.sh`: an A-bound pre-upgrade archive, deterministic B failure,
+  A restart and journal guard, restore under A while B remains checked out, and
+  recovery of all four stores.
+- `arm64_emulation_test.sh`: actual `linux/arm64` execution of every locked
+  runtime and utility image under QEMU plus an arm64 Compose render.
+
+## arm64 isolation prerequisites
+
+The arm64 gate requires `sudo`, `dockerd`, Docker's `vfs` storage driver, and
+registered QEMU/binfmt arm64 support. It starts a dedicated daemon with unique
+socket, data root, and exec root; bridge and iptables are disabled. It snapshots
+the shared daemon's image IDs before and after and never removes shared cached
+images.
+
+If the isolated daemon or QEMU prerequisite is unavailable, the gate fails
+explicitly. It never downgrades the runtime proof to manifest-only validation.
+
+Run an individual gate with:
+
+```bash
+bash tests/integration/arm64_emulation_test.sh
+bash tests/integration/fresh_local_test.sh
+bash tests/integration/backup_restore_test.sh
+bash tests/integration/exposure_public_tls_test.sh
+bash tests/integration/upgrade_test.sh
+```
+
+Passing these suites is evidence for review; it is not by itself a release
+approval.

@@ -9,7 +9,7 @@
 - **Loopback-First Binding**: Default exposure mode (`local`) binds published relay ports strictly to `127.0.0.1`.
 - **Immutable Container Digests**: Production runs strictly against immutable OCI image digests (`sha256:...`).
 - **Zero Host Mutation**: Never alters host firewalls, DNS settings, or package managers.
-- **Maintenance-Quiesced Backups**: Captures atomic backups of Postgres, Redis, MinIO, Git data, and configuration.
+- **Maintenance-Quiesced Backups**: Captures consistent Postgres, Redis, MinIO, Git, and configuration data in a strict plaintext archive that must be stored encrypted off-host.
 
 ## System Requirements
 

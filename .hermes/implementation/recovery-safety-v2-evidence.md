@@ -561,3 +561,11 @@ Command: `bash tests/unit/lifecycle_test.sh`
 Result: exit 0. First start now returns 4 before Docker/state mutation if
 either the exact-project container inventory or volume inventory cannot be
 queried; all existing lifecycle guard cases remained green.
+
+### Post-audit static gate green
+
+Command: `./tests/run-static.sh`
+
+Result: exit 0 after exact capability, lock-cleanup, first-start inventory, CLI
+help, and documentation changes. Syntax, all contracts, all unit scripts, and
+static doctor passed. ShellCheck remained unavailable and is not claimed.

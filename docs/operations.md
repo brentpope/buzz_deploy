@@ -1,68 +1,81 @@
 # Operations & Maintenance Guide
 
-This document provides day-to-day operational procedures and a release verification checklist for `buzz_deploy`.
+## Command reference
 
-## Command Reference
+| Command | Purpose | Safety boundary |
+| --- | --- | --- |
+| `./buzz-deploy init` | Create mode `0600` configuration and secrets | Public TLS requires `--accept-public-exposure` |
+| `./buzz-deploy reconfigure` | Change local configuration | Requires stable active state; public to local requires `--confirm-local-transition` |
+| `./buzz-deploy doctor --static` | Validate host-side contracts | No Docker mutation |
+| `./buzz-deploy doctor --docker` | Validate Docker/Compose and locked images | Read-only probes plus disposable utility runs |
+| `./buzz-deploy up` | Start and wait for health | First start refuses existing/unqueryable project resources; later starts require stable active state |
+| `./buzz-deploy down` | Stop containers, preserve volumes | Requires stable active state |
+| `./buzz-deploy restart` | Reconcile and recreate containers | Requires stable active state and readiness |
+| `./buzz-deploy status` | Show Compose status | Read-only |
+| `./buzz-deploy logs [service]` | Show redacted logs | Read-only; supports `--tail N` |
+| `./buzz-deploy members add/remove` | Change relay membership | Requires stable active state and readiness |
+| `./buzz-deploy members list` | List relay membership | Read-only |
+| `./buzz-deploy migrate` | Run database migrations | Requires stable active state and readiness |
+| `./buzz-deploy backup create` | Export all configured persistent stores | Requires healthy immutable active provenance |
+| `./buzz-deploy backup verify <tar>` | Validate archive v2 against active provenance | Does not encrypt or authenticate authorship |
+| `./buzz-deploy restore <tar>` | Destructively recover all stores | Complete local plan and archive preflight precede mutation |
+| `./buzz-deploy upgrade plan` | Compare active A with target B | Non-mutating |
+| `./buzz-deploy upgrade apply` | Back up A, then attempt B | Activates B only after readiness; restarts A on B failure |
 
-| Command | Description | Notes |
-| ------- | ----------- | ----- |
-| `./buzz-deploy init` | Interactive/non-interactive onboarding | Generates mode `0600` `.env` & secrets |
-| `./buzz-deploy reconfigure` | Update settings safely | Preserves existing non-secret and secret parameters |
-| `./buzz-deploy doctor --static` | Run static preflight checks | Checks lock schema, file hashes, and image digest pins |
-| `./buzz-deploy doctor --docker` | Run Docker/Compose preflight checks | Requires Docker Engine 24+ and Compose v2.24.4+ |
-| `./buzz-deploy up` | Start the container stack | Runs in background with `--wait` under operation lock |
-| `./buzz-deploy down` | Stop the container stack | Preserves persistent volumes under operation lock |
-| `./buzz-deploy restart` | Restart stack containers | Performs safe restart under operation lock |
-| `./buzz-deploy status` | View container status | Displays `docker compose ps` |
-| `./buzz-deploy logs [service]` | View container logs | Supports `--tail N`; output is secret-redacted |
-| `./buzz-deploy members add <key>` | Add relay member | Upstream interface (`add-member --pubkey`) with collision guard |
-| `./buzz-deploy members remove <key>` | Remove relay member | Upstream interface (`remove-member --pubkey`) |
-| `./buzz-deploy members list` | List relay members | Upstream interface (`list-members`) |
-| `./buzz-deploy migrate` | Run database migrations | Applies migrations on running relay stack |
-| `./buzz-deploy backup create` | Capture consistent backup | Exports Postgres, Redis, MinIO, Git, Caddy state |
-| `./buzz-deploy backup verify <tar>` | Check backup archive integrity | Verifies `SHA256SUMS`, manifest & component data stores |
-| `./buzz-deploy restore <tar>` | Restore deployment from backup | Whitelists archive members and restores full data stores |
-| `./buzz-deploy upgrade plan` | Inspect upgrade diff | Non-mutating comparison |
-| `./buzz-deploy upgrade apply` | Execute upgrade with backup | Requires Docker & verified backup before pulling |
+## Stable active deployment guard
 
-## Membership Administration Runbook
+Every mutating operation is serialized by the installation-local operation
+lock. The central guard validates exact active-lock schema, repository
+provenance where required, project-bound protected state, configuration, absent
+incomplete restore/upgrade journals, and required service readiness. Missing,
+corrupt, divergent, or ambiguous state is refused with exit status 4.
 
-To grant relay access to a Nostr public key:
+Production always uses project `buzz-prod` and state beneath its installation
+root. Ambient `BUZZ_TEST_MODE`, `BUZZ_PROJECT_NAME`, `REPO_ROOT`, or `STATE_DIR`
+values cannot redirect a production command.
+
+## Common procedures
+
+Entering public-TLS mode requires explicit exposure consent:
 
 ```bash
-# Add a member (64-character hex or valid npub)
-./buzz-deploy members add npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq --role member
-
-# Add an admin
-./buzz-deploy members add 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --role admin
-
-# List current members
-./buzz-deploy members list
-
-# Remove a member
-./buzz-deploy members remove npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+./buzz-deploy reconfigure --mode public-tls \
+  --domain buzz.example.com \
+  --accept-public-exposure
 ```
 
-## Manual Clean-Host Release Validation Checklist
+Leaving public-TLS mode removes Caddy and changes bindings, so it also requires
+explicit transition consent:
 
-Before releasing a new version of `buzz_deploy`, test on clean Ubuntu 24.04 LTS (`amd64` and `arm64`) hosts:
+```bash
+./buzz-deploy reconfigure --mode local --confirm-local-transition
+./buzz-deploy restart
+```
 
-- [ ] **Fresh Onboarding**:
-  - Run `./buzz-deploy init --non-interactive --mode local --owner-pubkey <64-hex>`.
-  - Assert `.env` permissions are `0600` and `BUZZ_AUTO_MIGRATE=true`.
-- [ ] **Static Doctor**:
-  - Run `./buzz-deploy doctor --static`. All static checks pass.
-- [ ] **Stack Startup & Health**:
-  - Run `./buzz-deploy up`.
-  - Assert `relay`, `postgres`, `redis`, `minio`, `minio-init` containers become healthy.
-- [ ] **Loopback Binding Verification**:
-  - Run `ss -tulpn | grep 3000`. Assert relay binds strictly to `127.0.0.1:3000`.
-  - Assert no database or storage ports (5432, 6379, 9000, 9001) are exposed to the host.
-- [ ] **Backup & Restore Drill**:
-  - Execute `./buzz-deploy backup create --output /tmp/backups`.
-  - Verify archive integrity with `./buzz-deploy backup verify <archive>`.
-  - Execute `./buzz-deploy restore <archive> --confirm-project buzz-prod`.
-  - Confirm Postgres database, Redis dataset, MinIO media, Git repositories, and Caddy state are restored.
-- [ ] **Public TLS Verification (Optionally on public host)**:
-  - Run `./buzz-deploy reconfigure --mode public-tls --domain <test-fqdn> --accept-public-exposure`.
-  - Confirm Caddy obtains valid TLS certificates and routes WebSocket traffic.
+Create, verify, and restore a local-mode backup with:
+
+```bash
+./buzz-deploy backup create --output /absolute/encrypted-off-host-path
+./buzz-deploy backup verify /path/to/buzz-backup-<UTC>.tar.gz
+./buzz-deploy restore /path/to/buzz-backup-<UTC>.tar.gz \
+  --confirm-project buzz-prod
+```
+
+For a public-TLS restore, append `--allow-public-exposure`. See the backup and
+upgrade guides for archive limitations and failed-B recovery.
+
+## Verification checklist
+
+- Run `./tests/run-static.sh`; note honestly whether ShellCheck was available.
+- Run every real integration script individually.
+- Run `./tests/run-integration.sh` as the aggregate gate.
+- Confirm relay is loopback-only in local mode and no store ports are exposed.
+- Confirm there are no residual `buzz-disp-*`/`buzz-ci-*` resources by exact
+  Compose project labels.
+- Confirm the arm64 gate used its dedicated daemon and shared image IDs are
+  unchanged.
+- Review the full branch diff and run `git diff --check` against the approved
+  baseline.
+
+Successful checks are not a release decision. Security/recovery and test-truth
+reviews must still be completed before any release approval.
