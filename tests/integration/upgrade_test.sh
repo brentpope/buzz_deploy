@@ -66,25 +66,26 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   run_test_filesystem_container "${NATIVE_PLATFORM}" "${DISPOSABLE_PROJECT}" "${GIT_VOL}" rw "${FS_IMG}" sh -c \
     "mkdir -p /target/volume/upgrade.git && printf '%s\n' upgrade_git_A > /target/volume/upgrade.git/sentinel"
 
-  log_info "3. Modifying target repository lock B to point to non-existent image digest..."
-  python3 -c '
-import json
+  log_info "3. Modifying target B to pull successfully but fail after starting with an incompatible PostgreSQL runtime..."
+  python3 - "${FS_IMG}" <<'PY'
+import json, sys
 with open("deploy/upstream.lock.json") as f:
     d = json.load(f)
 d["upstream"]["commit"] = "ffffffffffffffffffffffffffffffffffffffff"
-d["images"]["postgres"]["runtime"] = "postgres@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+d["images"]["postgres"]["runtime"] = sys.argv[1]
 with open("deploy/upstream.lock.json", "w") as f:
     json.dump(d, f, indent=2)
-'
+PY
 
   # Update compose.images.yml to match modified lock
-  python3 -c '
+  python3 - "${FS_IMG}" <<'PY'
+import sys
 with open("deploy/overrides/compose.images.yml", "w") as f:
-    f.write("""services:
+    f.write(f"""services:
   relay:
     image: ghcr.io/block/buzz@sha256:38771f4f67150a974001367cafeb648a787cfc38f1d6156d2d021f9295ebf3d6
   postgres:
-    image: postgres@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: {sys.argv[1]}
   redis:
     image: redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
   minio:
@@ -92,7 +93,7 @@ with open("deploy/overrides/compose.images.yml", "w") as f:
   minio-init:
     image: minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
 """)
-'
+PY
 
   # Re-calculate hash in lock file for compose.images.yml and files
   python3 -c '
@@ -115,6 +116,9 @@ with open("deploy/upstream.lock.json", "w") as f:
 
   if [[ ${UPG_RES} -eq 0 ]]; then
     die 4 "Upgrade apply should have failed for invalid target image"
+  fi
+  if [[ "${UPG_OUTPUT}" != *"Target readiness check failed"* ]]; then
+    die 4 "Upgrade did not reach the required post-start target-B readiness failure boundary."
   fi
 
   log_info "5. Verifying pre-upgrade backup archive exists and is verified against A..."

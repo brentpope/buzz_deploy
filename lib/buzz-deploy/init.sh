@@ -26,6 +26,9 @@ run_init() {
 
   local env_file="${REPO_ROOT}/deploy/compose/.env"
   local state_file="${STATE_DIR}/state.env"
+  local reconfigure_journal="${STATE_DIR}/reconfigure-in-progress.json"
+  local old_env_content=""
+  local old_state_content=""
 
   # Load existing config if reconfiguring
   if [[ ${reconfigure} -eq 1 && -f "${env_file}" ]]; then
@@ -97,6 +100,8 @@ run_init() {
 
   if [[ ${reconfigure} -eq 1 ]]; then
     require_stable_active_deployment "reconfigure"
+    old_env_content="$(cat "${env_file}")"
+    old_state_content="$(cat "${state_file}")"
   fi
 
   if [[ -f "${env_file}" && ${reconfigure} -eq 0 ]]; then
@@ -295,8 +300,66 @@ PROJECT_NAME=${PROJECT_NAME:-buzz-prod}
 EOF
 )
 
+  local reconfigure_transition_started=0
+  local reconfigure_complete=0
+  if [[ ${reconfigure} -eq 1 ]]; then
+    local reconfigure_record
+    reconfigure_record="$(python3 - "${original_mode}" "${mode}" "${PROJECT_NAME:-buzz-prod}" <<'EOF'
+import datetime, json, sys
+print(json.dumps({
+    "schema": "buzz-deploy-reconfigure-transaction/v1",
+    "phase": "APPLYING",
+    "original_mode": sys.argv[1],
+    "target_mode": sys.argv[2],
+    "project_name": sys.argv[3],
+    "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}, sort_keys=True))
+EOF
+)"
+    atomic_write "${reconfigure_journal}" "${reconfigure_record}"
+    reconfigure_transition_started=1
+
+    rollback_reconfigure() {
+      local original_status=$?
+      local rollback_status=0
+      trap - EXIT
+      if [[ ${reconfigure_transition_started:-0} -eq 1 && ${reconfigure_complete:-0} -eq 0 ]]; then
+        log_err "Reconfigure did not converge; restoring the prior configuration and topology."
+        atomic_write "${env_file}" "${old_env_content}" || rollback_status=1
+        atomic_write "${state_file}" "${old_state_content}" || rollback_status=1
+        if [[ ${rollback_status} -eq 0 ]]; then
+          if ! run_docker_compose up -d --wait --force-recreate --remove-orphans; then
+            rollback_status=1
+          elif ! record_active_runtime_bundle "${STATE_DIR}/active-lock.json"; then
+            rollback_status=1
+          fi
+        fi
+        if [[ ${rollback_status} -eq 0 ]]; then
+          rm -f -- "${reconfigure_journal}" || rollback_status=1
+        else
+          log_err "CRITICAL: Reconfigure rollback failed; transition journal preserved."
+        fi
+      fi
+      if [[ ${original_status} -ne 0 ]]; then
+        exit "${original_status}"
+      fi
+      exit "${rollback_status}"
+    }
+    trap rollback_reconfigure EXIT
+  fi
+
   atomic_write "${env_file}" "${env_content}"
   atomic_write "${state_file}" "${state_content}"
+
+  if [[ ${reconfigure} -eq 1 ]]; then
+    if ! run_docker_compose up -d --wait --force-recreate --remove-orphans; then
+      die 4 "Reconfigured topology failed readiness; rolling back the prior configuration."
+    fi
+    record_active_runtime_bundle "${STATE_DIR}/active-lock.json"
+    rm -f -- "${reconfigure_journal}" || die 4 "Reconfigure converged but transition journal cleanup failed."
+    reconfigure_complete=1
+    trap - EXIT
+  fi
 
   log_info "Configuration successfully initialized at ${env_file} (mode 0600)"
   log_info "Mode: ${mode}"
@@ -307,7 +370,11 @@ EOF
     log_info "Public Domain: ${domain} (Caddy HTTP:${caddy_http_port}, HTTPS:${caddy_https_port})"
   fi
   log_info "Secrets derived & securely saved (redacted in output)."
-  log_info "Next steps: Run './buzz-deploy doctor --static' then './buzz-deploy up'."
+  if [[ ${reconfigure} -eq 1 ]]; then
+    log_info "Reconfigured topology reconciled and passed readiness."
+  else
+    log_info "Next steps: Run './buzz-deploy doctor --static' then './buzz-deploy up'."
+  fi
 
   release_op_lock
 }

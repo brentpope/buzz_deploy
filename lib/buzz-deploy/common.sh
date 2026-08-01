@@ -399,16 +399,30 @@ require_stable_active_deployment() {
 
   local restore_journal="${STATE_DIR}/restore-in-progress.json"
   local upgrade_journal="${STATE_DIR}/upgrade-in-progress.json"
+  local reconfigure_journal="${STATE_DIR}/reconfigure-in-progress.json"
+  if [[ -e "${reconfigure_journal}" ]]; then
+    die 4 "${operation} refused while a reconfigure transaction is incomplete: ${reconfigure_journal}"
+  fi
   if [[ -e "${restore_journal}" ]]; then
-    die 4 "${operation} refused while a restore transaction is incomplete: ${restore_journal}"
+    if [[ "${operation}" == "restore-resume" ]]; then
+      local restore_phase=""
+      if ! restore_phase="$(python3 -c 'import json,sys; value=json.load(open(sys.argv[1])); phase=value.get("phase"); assert isinstance(phase,str); print(phase)' "${restore_journal}")"; then
+        die 4 "restore resume refused: restore journal is corrupt."
+      fi
+      if [[ "${restore_phase}" != "RECOVERY_REQUIRED" ]]; then
+        die 4 "restore resume refused: journal is not in RECOVERY_REQUIRED state."
+      fi
+    else
+      die 4 "${operation} refused while a restore transaction is incomplete: ${restore_journal}"
+    fi
   fi
   if [[ -e "${upgrade_journal}" ]]; then
     local upgrade_phase=""
-    if [[ "${operation}" == "restore" ]]; then
+    if [[ "${operation}" == "restore" || "${operation}" == "restore-resume" ]]; then
       if ! upgrade_phase="$(python3 -c 'import json,sys; value=json.load(open(sys.argv[1])); phase=value.get("phase"); assert isinstance(phase,str); print(phase)' "${upgrade_journal}")"; then
         die 4 "restore refused: upgrade journal is corrupt."
       fi
-      if [[ "${upgrade_phase}" != "RECOVERED_ACTIVE" ]]; then
+      if [[ "${upgrade_phase}" != "RECOVERED_ACTIVE" && "${upgrade_phase}" != "RECOVERING_ACTIVE" ]]; then
         die 4 "restore refused: upgrade recovery has not returned to stable active A."
       fi
     else
@@ -417,7 +431,7 @@ require_stable_active_deployment() {
   fi
 
   case "${operation}" in
-    upgrade|upgrade-backup|restore)
+    upgrade|upgrade-backup|restore|restore-resume)
       ;;
     *)
       if ! cmp -s "${active_lock}" "${repo_lock}"; then

@@ -52,6 +52,42 @@ assert_status 4 bash -c "cd ${FAKE_REPO} && ./buzz-deploy restore ${BAD_ARCHIVE}
   ./buzz-deploy restore "${ARCHIVE}" --confirm-project buzz-prod
 )
 
+# 5. A destructive partial restore must have a supported, journal-bound resume
+# path; operators must not need to edit protected state by hand.
+PRIOR_STAGE="${FAKE_REPO}/.buzz-deploy/tmp/restore-stage-prior"
+mkdir -p "${PRIOR_STAGE}"
+printf '%s\n' '{}' > "${PRIOR_STAGE}/restore-plan.json"
+python3 - "${FAKE_REPO}/.buzz-deploy/restore-in-progress.json" "${ARCHIVE}" "${PRIOR_STAGE}" "${FAKE_REPO}/.buzz-deploy/active-lock.json" <<'EOF'
+import hashlib, json, sys
+with open(sys.argv[4], "rb") as source:
+    deployment_id = "sha256:" + hashlib.sha256(source.read()).hexdigest()
+with open(sys.argv[1], "w") as output:
+    json.dump({
+        "schema": "buzz-deploy-restore-transaction/v1",
+        "phase": "RECOVERY_REQUIRED",
+        "archive_path": sys.argv[2],
+        "staging_dir": sys.argv[3],
+        "restore_plan": sys.argv[3] + "/restore-plan.json",
+        "project_name": "buzz-prod",
+        "exposure_mode": "local",
+        "expected_deployment_id": deployment_id,
+        "timestamp": "2026-08-01T00:00:00Z",
+    }, output)
+EOF
+chmod 0600 "${FAKE_REPO}/.buzz-deploy/restore-in-progress.json"
+(
+  cd "${FAKE_REPO}"
+  ./buzz-deploy restore "${ARCHIVE}" --confirm-project buzz-prod --resume
+)
+[[ ! -e "${FAKE_REPO}/.buzz-deploy/restore-in-progress.json" ]] || {
+  echo "FAIL: Successful restore resume left the incomplete restore journal" >&2
+  exit 1
+}
+[[ ! -e "${PRIOR_STAGE}" ]] || {
+  echo "FAIL: Successful restore resume left the prior preserved staging directory" >&2
+  exit 1
+}
+
 teardown_test_env
 
 echo "PASS: Restore module unit tests verified."

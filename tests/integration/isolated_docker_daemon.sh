@@ -145,6 +145,27 @@ cleanup_isolated_docker_daemon() {
         cleanup_status=1
       fi
     fi
+  elif [[ -n "${ISOLATED_DOCKERD_LAUNCHER_PID:-}" ]] && \
+       sudo -n kill -0 "${ISOLATED_DOCKERD_LAUNCHER_PID}" 2>/dev/null; then
+    if ! sudo -n kill -INT "${ISOLATED_DOCKERD_LAUNCHER_PID}"; then
+      echo "FAIL: Could not signal the early isolated Docker daemon launcher." >&2
+      cleanup_status=1
+    fi
+    local launcher_attempt
+    for launcher_attempt in $(seq 1 30); do
+      if ! sudo -n kill -0 "${ISOLATED_DOCKERD_LAUNCHER_PID}" 2>/dev/null; then
+        break
+      fi
+      sleep 1
+    done
+    if sudo -n kill -0 "${ISOLATED_DOCKERD_LAUNCHER_PID}" 2>/dev/null; then
+      echo "FAIL: Early isolated Docker daemon launcher did not stop after SIGINT." >&2
+      cleanup_status=1
+      if ! sudo -n kill -KILL "${ISOLATED_DOCKERD_LAUNCHER_PID}"; then
+        echo "FAIL: Could not terminate the early isolated Docker daemon launcher." >&2
+        cleanup_status=1
+      fi
+    fi
   fi
 
   if [[ -n "${ISOLATED_DOCKERD_LAUNCHER_PID:-}" ]]; then

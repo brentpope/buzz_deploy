@@ -757,3 +757,47 @@ doctor passed. ShellCheck was unavailable locally and is not claimed.
 ```text
 PASS: All static tests passed successfully!
 ```
+
+### Partial destructive restore resume red
+
+Command: `bash tests/unit/restore_test.sh`
+
+Result: exit 2. With a `RECOVERY_REQUIRED` journal and preserved staging path,
+the supported restore CLI still had no resume operation.
+
+```text
+[ERROR] Unexpected argument: --resume
+```
+
+### Reconfigure live-topology convergence red
+
+Command: `bash tests/unit/init_test.sh`
+
+Result: exit 1. Reconfigure committed the new env/state without reconciling
+the live containers or establishing a transition journal.
+
+```text
+FAIL: Reconfigure committed config without reconciling the live topology
+```
+
+### Immutable active-A runtime bundle red
+
+Command: `bash tests/unit/upgrade_test.sh`
+
+Result: exit 1. Initial activation preserved the lock but not the Compose/config
+bundle needed to reconstruct A after a post-start target-B failure.
+
+```text
+FAIL: Initial activation did not preserve an immutable runtime bundle for A recovery
+```
+
+### Early isolated-daemon cleanup red
+
+Command: `bash tests/contracts/arm64_isolation_test.sh`
+
+Result: exit 1. Cleanup had no bounded signal path for a live dockerd launcher
+that failed before creating its pidfile.
+
+```text
+FAIL: isolated-daemon cleanup cannot stop an early launcher without a pidfile
+```

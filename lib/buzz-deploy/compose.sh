@@ -5,6 +5,88 @@ set -euo pipefail
 
 _BUZZ_INTERNAL_RUNTIME_OVERRIDE=""
 _BUZZ_INTERNAL_CADDY_RUNTIME_OVERRIDE=""
+_BUZZ_INTERNAL_BUNDLE_ROOT=""
+
+get_runtime_env_file() {
+  if [[ -n "${_BUZZ_INTERNAL_BUNDLE_ROOT}" ]]; then
+    printf '%s\n' "${_BUZZ_INTERNAL_BUNDLE_ROOT}/compose/.env"
+  else
+    printf '%s\n' "${REPO_ROOT}/deploy/compose/.env"
+  fi
+}
+
+validate_active_runtime_bundle() {
+  local bundle_root="$1"
+  local lock_file="$2"
+  if [[ ! -d "${bundle_root}" || -L "${bundle_root}" || ! -f "${bundle_root}/compose/.env" ]]; then
+    die 4 "Active runtime bundle is missing or unsafe: ${bundle_root}"
+  fi
+  if find "${bundle_root}" -type l -print -quit | grep -q .; then
+    die 4 "Active runtime bundle contains a forbidden symlink: ${bundle_root}"
+  fi
+  if ! cmp -s "${bundle_root}/active-lock.json" "${lock_file}"; then
+    die 4 "Active runtime bundle lock does not match immutable active A."
+  fi
+  if ! python3 - "${bundle_root}" "${lock_file}" <<'EOF'
+import hashlib, json, os, sys
+bundle, lock_path = sys.argv[1:]
+with open(lock_path) as source:
+    lock = json.load(source)
+for entry in lock["files"]:
+    destination = entry["destination"]
+    if destination.startswith("deploy/compose/"):
+        path = os.path.join(bundle, destination.removeprefix("deploy/"))
+    elif destination.startswith("deploy/overrides/"):
+        path = os.path.join(bundle, destination.removeprefix("deploy/"))
+    else:
+        continue
+    if not os.path.isfile(path) or os.path.islink(path):
+        raise SystemExit(1)
+    with open(path, "rb") as source:
+        if hashlib.sha256(source.read()).hexdigest() != entry["sha256"]:
+            raise SystemExit(1)
+EOF
+  then
+    die 4 "Active runtime bundle files do not match immutable active A provenance."
+  fi
+}
+
+record_active_runtime_bundle() {
+  local lock_file="$1"
+  local bundle_root="${STATE_DIR}/active-bundle"
+  local new_bundle
+  ensure_state_dir
+  new_bundle="$(mktemp -d "${STATE_DIR}/tmp/active-bundle.XXXXXX")"
+  chmod 0700 "${new_bundle}"
+  cp -a "${REPO_ROOT}/deploy/compose" "${new_bundle}/compose"
+  cp -a "${REPO_ROOT}/deploy/overrides" "${new_bundle}/overrides"
+  cp "${lock_file}" "${new_bundle}/active-lock.json"
+  find "${new_bundle}" -type d -exec chmod 0700 {} +
+  find "${new_bundle}" -type f -exec chmod 0400 {} +
+  validate_active_runtime_bundle "${new_bundle}" "${lock_file}"
+  local old_bundle="${STATE_DIR}/tmp/active-bundle.previous"
+  if [[ -e "${old_bundle}" ]]; then
+    die 4 "Stale active runtime bundle swap path exists: ${old_bundle}"
+  fi
+  if [[ -d "${bundle_root}" ]]; then
+    mv "${bundle_root}" "${old_bundle}"
+  fi
+  mv "${new_bundle}" "${bundle_root}"
+  if [[ -d "${old_bundle}" ]]; then
+    rm -rf -- "${old_bundle}" || die 4 "Prior active runtime bundle cleanup failed."
+  fi
+}
+
+activate_runtime_bundle() {
+  local bundle_root="$1"
+  local lock_file="$2"
+  validate_active_runtime_bundle "${bundle_root}" "${lock_file}"
+  _BUZZ_INTERNAL_BUNDLE_ROOT="${bundle_root}"
+}
+
+clear_runtime_bundle() {
+  _BUZZ_INTERNAL_BUNDLE_ROOT=""
+}
 
 activate_runtime_lock_override() {
   local lock_file="$1"
@@ -64,11 +146,17 @@ PROJECT_NAME="buzz-prod"
 build_compose_args() {
   local mode="$1"
   local env_file="${2:-${REPO_ROOT}/deploy/compose/.env}"
-  local base_compose="${REPO_ROOT}/deploy/compose/compose.yml"
-  local images_override="${REPO_ROOT}/deploy/overrides/compose.images.yml"
-  local caddy_images_override="${REPO_ROOT}/deploy/overrides/compose.caddy.images.yml"
-  local local_override="${REPO_ROOT}/deploy/overrides/compose.local.yml"
-  local caddy_override="${REPO_ROOT}/deploy/compose/compose.caddy.yml"
+  local compose_root="${REPO_ROOT}/deploy/compose"
+  local override_root="${REPO_ROOT}/deploy/overrides"
+  if [[ -n "${_BUZZ_INTERNAL_BUNDLE_ROOT}" ]]; then
+    compose_root="${_BUZZ_INTERNAL_BUNDLE_ROOT}/compose"
+    override_root="${_BUZZ_INTERNAL_BUNDLE_ROOT}/overrides"
+  fi
+  local base_compose="${compose_root}/compose.yml"
+  local images_override="${override_root}/compose.images.yml"
+  local caddy_images_override="${override_root}/compose.caddy.images.yml"
+  local local_override="${override_root}/compose.local.yml"
+  local caddy_override="${compose_root}/compose.caddy.yml"
 
   verify_provenance_and_locks
 
@@ -131,7 +219,8 @@ run_docker_compose() {
 
   verify_provenance_and_locks
 
-  local env_file="${REPO_ROOT}/deploy/compose/.env"
+  local env_file
+  env_file="$(get_runtime_env_file)"
   parse_env_file "${env_file}"
   validate_env_map
   local mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"

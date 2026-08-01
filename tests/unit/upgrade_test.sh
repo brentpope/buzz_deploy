@@ -34,6 +34,11 @@ if [[ ! -f "${ACTIVE_LOCK}" ]]; then
   echo "FAIL: Active lock file missing after initial up" >&2
   exit 1
 fi
+if [[ ! -f "${FAKE_REPO}/.buzz-deploy/active-bundle/compose/compose.yml" || \
+      ! -f "${FAKE_REPO}/.buzz-deploy/active-bundle/compose/.env" ]]; then
+  echo "FAIL: Initial activation did not preserve an immutable runtime bundle for A recovery" >&2
+  exit 1
+fi
 
 # 3. Test upgrade plan output with active lock
 out="$(cd "${FAKE_REPO}" && ./buzz-deploy upgrade plan)"
@@ -75,7 +80,17 @@ with open(path, "w") as output:
 EOF
 
 touch "${TEST_TMPDIR}/bin/fail-up-wait-once"
-assert_status 4 bash -c "cd ${FAKE_REPO} && ./buzz-deploy upgrade apply --backup-dir ${OUT_DIR}"
+set +e
+FAILED_UPGRADE_OUTPUT="$(cd "${FAKE_REPO}" && ./buzz-deploy upgrade apply --backup-dir "${OUT_DIR}" 2>&1)"
+FAILED_UPGRADE_STATUS=$?
+set -e
+printf '%s\n' "${FAILED_UPGRADE_OUTPUT}"
+assert_equals "4" "${FAILED_UPGRADE_STATUS}" "Failed B upgrade must exit unsafe-state status"
+
+if ! grep -q 'restore-git' "${TEST_TMPDIR}/bin/mutations"; then
+  echo "FAIL: Failed-B recovery marked A recovered without restoring the A-bound four-store archive" >&2
+  exit 1
+fi
 
 FAILED_ARCHIVE="$(find "${OUT_DIR}" -maxdepth 1 -name 'buzz-backup-*.tar.gz' -print -quit)"
 if [[ -z "${FAILED_ARCHIVE}" ]]; then

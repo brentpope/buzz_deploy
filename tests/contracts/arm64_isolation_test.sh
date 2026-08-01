@@ -24,5 +24,9 @@ if ! rg -q 'assert_shared_docker_images_unchanged' "${ARM_TEST}"; then
   echo "FAIL: arm64 gate does not prove shared image cache non-mutation" >&2
   exit 1
 fi
+if ! rg -q 'kill -INT "\$\{ISOLATED_DOCKERD_LAUNCHER_PID\}"' "${DAEMON_HELPER}"; then
+  echo "FAIL: isolated-daemon cleanup cannot stop an early launcher without a pidfile" >&2
+  exit 1
+fi
 
 echo "PASS: arm64 validation is isolated from shared Docker image state."

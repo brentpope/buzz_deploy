@@ -134,7 +134,8 @@ run_backup_create() {
   # immutable deployment identity as the archive provenance.
   UTILITY_LOCK_FILE_OVERRIDE="${backup_lock_file}"
 
-  local env_file="${REPO_ROOT}/deploy/compose/.env"
+  local env_file
+  env_file="$(get_runtime_env_file)"
   if [[ ! -f "${env_file}" ]]; then
     die 4 "Configuration file .env missing; run './buzz-deploy init' before backing up."
   fi
@@ -142,7 +143,7 @@ run_backup_create() {
   validate_env_map
 
   local mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
-  build_compose_args "${mode}"
+  build_compose_args "${mode}" "${env_file}"
 
   local timestamp
   timestamp="$(date -u +"%Y%m%dT%H%M%SZ")"

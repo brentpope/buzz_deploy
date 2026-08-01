@@ -63,6 +63,14 @@ setup_mock_docker
   cd "${FAKE_REPO}"
   ./buzz-deploy reconfigure --non-interactive --owner-pubkey "${VALID_PUBKEY}"
 )
+if ! grep -q 'up -d --wait --force-recreate --remove-orphans' "${TEST_TMPDIR}/bin/mutations"; then
+  echo "FAIL: Reconfigure committed config without reconciling the live topology" >&2
+  exit 1
+fi
+if [[ -e "${FAKE_REPO}/.buzz-deploy/reconfigure-in-progress.json" ]]; then
+  echo "FAIL: Successful reconfigure left an incomplete transition journal" >&2
+  exit 1
+fi
 if ! grep -q "BUZZ_HTTP_PORT=3000" "${ENV_FILE}"; then
   echo "FAIL: reconfigure failed to preserve existing BUZZ_HTTP_PORT" >&2
   exit 1
@@ -113,6 +121,10 @@ assert_status 4 bash -c "cd ${FAKE_REPO2} && ./buzz-deploy reconfigure --non-int
   ./buzz-deploy reconfigure --non-interactive --mode local \
     --owner-pubkey "${VALID_PUBKEY}" --confirm-local-transition
 )
+if [[ -e "${FAKE_REPO2}/.buzz-deploy/reconfigure-in-progress.json" ]]; then
+  echo "FAIL: Successful public-to-local reconfigure left a transition journal" >&2
+  exit 1
+fi
 
 teardown_test_env
 

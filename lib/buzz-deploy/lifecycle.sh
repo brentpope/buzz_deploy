@@ -68,6 +68,7 @@ run_up() {
   if [[ ${is_initial} -eq 1 ]]; then
     local lock_content
     lock_content="$(cat "${REPO_ROOT}/deploy/upstream.lock.json")"
+    record_active_runtime_bundle "${REPO_ROOT}/deploy/upstream.lock.json"
     atomic_write "${STATE_DIR}/active-lock.json" "${lock_content}"
     log_info "Recorded initial active deployment lock (.buzz-deploy/active-lock.json) after successful readiness."
   fi
@@ -81,7 +82,7 @@ run_down() {
   require_stable_active_deployment "down"
   log_info "Stopping Buzz deployment stack (preserving persistent volumes)..."
   # Crucial safety rule: NEVER add --volumes flag
-  run_docker_compose down
+  run_docker_compose down --remove-orphans
   log_info "Stack stopped."
   release_op_lock
 }

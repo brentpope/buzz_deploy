@@ -93,7 +93,6 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
   log_info "4. Reconfiguring stack to local mode..."
   ./buzz-deploy reconfigure --non-interactive --mode local --http-port "${HTTP_PORT}" --confirm-local-transition
-  ./buzz-deploy restart
 
   # Derive committed local port from .env
   COMMITTED_HTTP_PORT="$(grep '^BUZZ_HTTP_PORT=' deploy/compose/.env | cut -d= -f2)"
@@ -106,8 +105,11 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   fi
 
   # Assert Caddy container is removed
-  if docker ps --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" --filter "name=caddy" --format '{{.Names}}' | grep -q "caddy"; then
-    die 4 "Caddy container still running after transition to local mode"
+  if docker ps -a \
+    --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" \
+    --filter "label=com.docker.compose.service=caddy" \
+    --format '{{.ID}}' | grep -q .; then
+    die 4 "Caddy container still exists after transition to local mode"
   fi
 
   # Assert rendered local topology binds loopback-only on committed port
