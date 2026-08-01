@@ -569,3 +569,70 @@ Command: `./tests/run-static.sh`
 Result: exit 0 after exact capability, lock-cleanup, first-start inventory, CLI
 help, and documentation changes. Syntax, all contracts, all unit scripts, and
 static doctor passed. ShellCheck remained unavailable and is not claimed.
+
+### Final arm64 isolated-daemon gate green
+
+Command: `bash tests/integration/arm64_emulation_test.sh`
+
+Result: exit 0. A dedicated daemon at a unique `/tmp/buzz-isolated-dockerd.*`
+socket/data/exec root executed every locked runtime and utility image as arm64
+under QEMU, rendered the arm64 Compose topology, reported all probes successful,
+and confirmed the shared Docker image IDs were unchanged before cleanup.
+
+### Final native individual integration gates green
+
+Commands, in required order after the arm64 gate:
+
+```text
+bash tests/integration/fresh_local_test.sh
+bash tests/integration/backup_restore_test.sh
+bash tests/integration/exposure_public_tls_test.sh
+bash tests/integration/upgrade_test.sh
+```
+
+Result: every command exited 0 on the final implementation. Each reported its
+expected runtime proof and exact-label zero-leak cleanup. The upgrade case's
+invalid target digest failure was intentional and the enclosing test exited 0
+only after active-A recovery and four-store validation succeeded.
+
+### Aggregate integration gate green
+
+Command: `./tests/run-integration.sh`
+
+Result: exit 0. The aggregate reran arm64, backup/restore, public-TLS,
+fresh-local, and upgrade integrations and ended with:
+
+```text
+PASS: Docker integration tests completed!
+```
+
+Its independent post-suite exact-label assertion found no `buzz-disp-*` or
+`buzz-ci-*` container, volume, or network.
+
+### Exact residual Docker forensic query
+
+Commands:
+
+```text
+docker ps -a --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}} {{.Status}}' | awk '$3 ~ /^buzz-(disp|ci)-/'
+docker volume ls --format '{{.Name}} {{.Label "com.docker.compose.project"}}' | awk '$2 ~ /^buzz-(disp|ci)-/'
+docker network ls --format '{{.ID}} {{.Name}} {{.Label "com.docker.compose.project"}}' | awk '$3 ~ /^buzz-(disp|ci)-/'
+docker ps -a --filter label=com.docker.compose.project --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}} {{.Status}}'
+docker volume ls --filter label=com.docker.compose.project --format '{{.Name}} {{.Label "com.docker.compose.project"}}'
+docker network ls --filter label=com.docker.compose.project --format '{{.ID}} {{.Name}} {{.Label "com.docker.compose.project"}}'
+find /tmp -maxdepth 1 -name 'buzz-isolated-dockerd.*' -print
+pgrep -af '^(/usr/bin/)?dockerd .*buzz-isolated-dockerd'
+```
+
+Result: disposable containers/volumes/networks, all Compose containers and
+networks, isolated daemon paths, and isolated daemon processes were empty.
+The only Compose-labeled resources were the four pre-existing baseline volumes:
+
+```text
+buzz-test-debug_buzz-git-data buzz-test-debug
+buzz-test-debug_buzz-minio-data buzz-test-debug
+buzz-test-debug_buzz-postgres-data buzz-test-debug
+buzz-test-debug_buzz-redis-data buzz-test-debug
+```
+
+No `buzz-prod` resource existed.
