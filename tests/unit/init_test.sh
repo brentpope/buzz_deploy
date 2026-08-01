@@ -126,6 +126,72 @@ if [[ -e "${FAKE_REPO2}/.buzz-deploy/reconfigure-in-progress.json" ]]; then
   exit 1
 fi
 
+# 9. Non-interactive init with --generate-owner-key succeeds
+FAKE_REPO3="${TEST_TMPDIR}/repo3"
+cp -r "${FAKE_REPO}" "${FAKE_REPO3}"
+rm -f -- "${FAKE_REPO3}/deploy/compose/.env"
+rm -rf -- "${FAKE_REPO3}/.buzz-deploy"
+mkdir -p "${FAKE_REPO3}/.buzz-deploy"
+chmod 0700 "${FAKE_REPO3}/.buzz-deploy"
+
+OUTPUT="$(cd "${FAKE_REPO3}" && REPO_ROOT="${FAKE_REPO3}" ./buzz-deploy init --non-interactive --mode local --generate-owner-key --http-port 3000 2>/dev/null)"
+echo "${OUTPUT}" | head -1 > /dev/null
+# stdout must contain the public key and recovery file path
+PUBKEY_LINE="$(echo "${OUTPUT}" | sed -n '1p')"
+RECOVERY_LINE="$(echo "${OUTPUT}" | sed -n '2p')"
+assert_contains "${RECOVERY_LINE}" "Owner key recovery file"
+
+# owner-key.hex must exist with 0600 permissions
+OWNER_KEY_FILE="${FAKE_REPO3}/.buzz-deploy/owner-key.hex"
+if [[ ! -f "${OWNER_KEY_FILE}" ]]; then
+  echo "FAIL: owner-key.hex not created" >&2
+  exit 1
+fi
+OWNER_KEY_MODE="$(stat -c "%a" "${OWNER_KEY_FILE}" 2>/dev/null || stat -f "%Lp" "${OWNER_KEY_FILE}")"
+assert_equals "600" "${OWNER_KEY_MODE}" "owner-key.hex permissions must be 0600"
+
+# owner-key.hex content must be valid 64-hex private key
+OWNER_KEY_CONTENT="$(cat "${OWNER_KEY_FILE}")"
+if [[ "${#OWNER_KEY_CONTENT}" -ne 64 ]]; then
+  echo "FAIL: owner-key.hex content must be exactly 64 hex characters (got ${#OWNER_KEY_CONTENT})" >&2
+  exit 1
+fi
+if ! [[ "${OWNER_KEY_CONTENT}" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "FAIL: owner-key.hex content is not a valid 64-char hex string" >&2
+  exit 1
+fi
+
+# Private key must NOT appear in .env
+if grep -qF "${OWNER_KEY_CONTENT}" "${FAKE_REPO3}/deploy/compose/.env"; then
+  echo "FAIL: Private key leaked into .env" >&2
+  exit 1
+fi
+
+# Private key must NOT appear in init stdout
+if [[ "${OUTPUT}" == *"${OWNER_KEY_CONTENT}"* ]]; then
+  echo "FAIL: Private key leaked into init stdout" >&2
+  exit 1
+fi
+
+# Generated public key in .env must match stdout pubkey
+ENV_PUBKEY="$(grep "^RELAY_OWNER_PUBKEY=" "${FAKE_REPO3}/deploy/compose/.env" | cut -d= -f2)"
+assert_equals "${PUBKEY_LINE}" "${ENV_PUBKEY}" "RELAY_OWNER_PUBKEY in .env must match generated public key"
+
+# 10. Both --owner-pubkey and --generate-owner-key must exit with status 2
+assert_status 2 bash -c "cd ${FAKE_REPO3} && REPO_ROOT=${FAKE_REPO3} ./buzz-deploy init --non-interactive --mode local --owner-pubkey ${VALID_PUBKEY} --generate-owner-key"
+
+# 11. Neither --owner-pubkey nor --generate-owner-key in non-interactive mode must exit with status 2
+FAKE_REPO4="${TEST_TMPDIR}/repo4"
+cp -r "${FAKE_REPO}" "${FAKE_REPO4}"
+rm -f -- "${FAKE_REPO4}/deploy/compose/.env"
+rm -rf -- "${FAKE_REPO4}/.buzz-deploy"
+mkdir -p "${FAKE_REPO4}/.buzz-deploy"
+chmod 0700 "${FAKE_REPO4}/.buzz-deploy"
+assert_status 2 bash -c "cd ${FAKE_REPO4} && REPO_ROOT=${FAKE_REPO4} ./buzz-deploy init --non-interactive --mode local"
+
+# 12. Re-running generate must fail if owner-key.hex already exists
+assert_status 4 bash -c "cd ${FAKE_REPO3} && REPO_ROOT=${FAKE_REPO3} ./buzz-deploy init --non-interactive --generate-owner-key"
+
 teardown_test_env
 
 echo "PASS: Init module unit tests verified."

@@ -44,4 +44,14 @@ assert_status 0 env REPO_ROOT=/tmp/buzz-hostile-root STATE_DIR=/tmp/buzz-hostile
   "${FAKE_REPO}/buzz-deploy" version
 teardown_test_env
 
+# 6. Non-interactive init without any owner source must exit with status 2
+setup_test_env
+assert_status 2 bash -c "cd ${TEST_TMPDIR}/repo && REPO_ROOT=${TEST_TMPDIR}/repo ./buzz-deploy init --non-interactive --mode local"
+teardown_test_env
+
+# 7. Non-interactive init with both owner sources must exit with status 2
+setup_test_env
+assert_status 2 bash -c "cd ${TEST_TMPDIR}/repo && REPO_ROOT=${TEST_TMPDIR}/repo ./buzz-deploy init --non-interactive --mode local --owner-pubkey 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --generate-owner-key"
+teardown_test_env
+
 echo "PASS: CLI dispatcher unit tests verified."

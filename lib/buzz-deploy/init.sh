@@ -7,6 +7,7 @@ run_init() {
   local non_interactive=0
   local mode="local"
   local owner_pubkey=""
+  local generate_owner_key=0
   local http_port="3000"
   local caddy_http_port="80"
   local caddy_https_port="443"
@@ -58,6 +59,10 @@ run_init() {
         owner_pubkey="$2"
         shift 2
         ;;
+      --generate-owner-key)
+        generate_owner_key=1
+        shift
+        ;;
       --http-port)
         [[ $# -lt 2 ]] && die 2 "--http-port requires a value"
         http_port="$2"
@@ -96,6 +101,16 @@ run_init() {
     esac
   done
 
+  # Non-interactive mode requires exactly one owner source: pubkey or generate
+  if [[ ${non_interactive} -eq 1 ]]; then
+    if [[ -n "${owner_pubkey}" && ${generate_owner_key} -eq 1 ]]; then
+      die 2 "Cannot specify both --owner-pubkey and --generate-owner-key"
+    fi
+    if [[ -z "${owner_pubkey}" && ${generate_owner_key} -eq 0 ]]; then
+      die 2 "Non-interactive init requires either --owner-pubkey or --generate-owner-key"
+    fi
+  fi
+
   acquire_op_lock
 
   if [[ ${reconfigure} -eq 1 ]]; then
@@ -115,7 +130,15 @@ run_init() {
     echo ""
 
     if [[ -z "${owner_pubkey}" ]]; then
-      read -rp "Enter your 64-hex Nostr owner public key: " owner_pubkey
+      echo "Nostr owner key:"
+      echo "  1) Generate a new keypair (default)"
+      echo "  2) Import an existing 64-hex public key"
+      read -rp "Choice [1]: " key_choice
+      if [[ "${key_choice}" == "2" ]]; then
+        read -rp "Enter your 64-hex Nostr owner public key: " owner_pubkey
+      else
+        generate_owner_key=1
+      fi
     fi
 
     echo "Select exposure mode:"
@@ -147,9 +170,47 @@ run_init() {
     fi
   fi
 
+  # Generate owner keypair if requested
+  if [[ ${generate_owner_key} -eq 1 ]]; then
+    local keypair
+    keypair="$(generate_nostr_owner_keypair)" || die 4 "Failed to generate Nostr owner keypair"
+    local priv_scalar="${keypair%%:*}"
+    local pub_key="${keypair#*:}"
+
+    local owner_key_file="${STATE_DIR}/owner-key.hex"
+    if [[ -f "${owner_key_file}" ]]; then
+      die 4 "Owner key file already exists at ${owner_key_file}"
+    fi
+
+    mkdir -p "${STATE_DIR}"
+
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
+
+    local tmp_file
+    tmp_file="$(mktemp "${STATE_DIR}/.tmp.XXXXXX")" || {
+      umask "${old_umask}"
+      die 4 "Failed to create temporary file for owner key"
+    }
+
+    cleanup_owner_tmp() { rm -f "${tmp_file}"; }
+
+    chmod 0600 "${tmp_file}" || { cleanup_owner_tmp; umask "${old_umask}"; die 4 "Failed to set permissions on temporary owner key file"; }
+    printf "%s\n" "${priv_scalar}" > "${tmp_file}" || { cleanup_owner_tmp; umask "${old_umask}"; die 4 "Failed to write owner key to temporary file"; }
+    mv "${tmp_file}" "${owner_key_file}" || { cleanup_owner_tmp; umask "${old_umask}"; die 4 "Failed to atomically move owner key into place"; }
+
+    umask "${old_umask}"
+
+    owner_pubkey="${pub_key}"
+
+    echo "${owner_pubkey}"
+    echo "Owner key recovery file: ${owner_key_file}"
+  fi
+
   # Validation
   if [[ -z "${owner_pubkey}" ]]; then
-    die 2 "--owner-pubkey is required"
+    die 2 "An owner public key is required (provide --owner-pubkey or --generate-owner-key)"
   fi
 
   if ! is_valid_hex64 "${owner_pubkey}"; then
