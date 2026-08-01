@@ -57,29 +57,43 @@ if [[ "${1:-}" == "compose" && "$*" == *"config --format json"* ]]; then
 fi
 if [[ "${1:-}" == "run" ]]; then
   printf '%s\n' "$*" > "$(dirname "$0")/captured-args"
+  for arg in "$@"; do
+    if [[ "${arg}" == *":/run/buzz-credentials/minio:ro" ]]; then
+      credential_file="${arg%%:*}"
+      stat -c '%a' "${credential_file}" > "$(dirname "$0")/captured-credential-mode"
+    fi
+  done
   exit 0
 fi
 exit 1
 MOCK
 chmod +x "${RUNNER_BIN}/docker"
 
+FIXTURE_SECRET="$(sed -n 's/^BUZZ_S3_SECRET_KEY=//p' "${RUNNER_REPO}/deploy/compose/.env")"
 PATH="${RUNNER_BIN}:${PATH}" BUZZ_TEST_MODE=1 BUZZ_PROJECT_NAME=buzz-disp-unit \
   run_minio_utility local "${RUNNER_REPO}/deploy/compose/.env" "${TEST_TMPDIR}/staging" \
-  sh -c "mc --version"
+  minio-backup
 
 RUN_ARGS="$(cat "${RUNNER_BIN}/captured-args")"
+assert_not_contains "${RUN_ARGS}" "${FIXTURE_SECRET}" "MinIO secret leaked into Docker command metadata"
 assert_contains "${RUN_ARGS}" "--read-only" "MinIO runner root filesystem must stay read-only"
 assert_contains "${RUN_ARGS}" "--security-opt no-new-privileges:true" "MinIO runner must set no-new-privileges"
 assert_contains "${RUN_ARGS}" "--cap-drop ALL" "MinIO runner must drop all capabilities"
 assert_contains "${RUN_ARGS}" "--tmpfs /mc-config:rw,noexec,nosuid,nodev,size=8m,mode=0700" "MinIO config tmpfs contract missing"
-assert_contains "${RUN_ARGS}" "-e MC_CONFIG_DIR=/mc-config" "MinIO config directory environment missing"
 assert_contains "${RUN_ARGS}" "--network buzz-disp-unit_buzz-net" "MinIO runner network scope mismatch"
 assert_contains "${RUN_ARGS}" "--entrypoint /bin/sh" "MinIO runner fixed shell entrypoint missing"
+assert_contains "${RUN_ARGS}" ":/run/buzz-credentials/minio:ro" "MinIO credential file mount missing"
+assert_contains "${RUN_ARGS}" "/opt/buzz/utility-entrypoint.sh minio-backup" "MinIO fixed operation command missing"
+assert_equals "400" "$(cat "${RUNNER_BIN}/captured-credential-mode")" "MinIO credential file mode must be 0400"
+if find "${RUNNER_REPO}/.buzz-deploy/tmp" -maxdepth 2 -name minio -print -quit | grep -q .; then
+  echo "FAIL: Transaction-scoped MinIO credential file remained after utility exit" >&2
+  exit 1
+fi
 
 set +e
 (
   PATH="${RUNNER_BIN}:${PATH}" BUZZ_TEST_MODE=1 BUZZ_PROJECT_NAME=buzz-disp-unit \
-    run_minio_utility local "${RUNNER_REPO}/deploy/compose/.env" "${TEST_TMPDIR}/staging" mc --version
+    run_minio_utility local "${RUNNER_REPO}/deploy/compose/.env" "${TEST_TMPDIR}/staging" attacker-operation
 ) >/dev/null 2>&1
 INVALID_CMD_STATUS=$?
 set -e

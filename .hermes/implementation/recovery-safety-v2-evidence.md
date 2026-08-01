@@ -232,3 +232,37 @@ bash tests/unit/archive_protocol_test.sh
 ```
 
 Result: all exited 0.
+
+### Utility credential metadata red
+
+Command: `bash tests/unit/utility_runner_test.sh`
+
+Result: exit 1. The generated fixture secret appeared verbatim in the captured
+`docker run ... -c` command metadata. The ephemeral value is deliberately not
+copied into this evidence file.
+
+```text
+FAIL: MinIO secret leaked into Docker command metadata
+```
+
+### Utility credential metadata green
+
+Command: `bash tests/unit/utility_runner_test.sh`
+
+Result: exit 0. Captured Docker args contain only the fixed entrypoint path and
+`minio-backup` operation token. They do not contain the fixture secret. The
+credential mount was read-only, its host file was observed as mode 0400 during
+the call, and the transaction credential file was absent afterward.
+
+Phase-focused compatibility commands:
+
+```text
+bash tests/contracts/lock_test.sh
+bash tests/unit/archive_protocol_test.sh
+bash tests/unit/backup_test.sh
+bash tests/unit/restore_test.sh
+bash tests/unit/upgrade_test.sh
+```
+
+Result: all exited 0 with the expanded exact utility capability schema and
+fixed filesystem/MinIO operations.
