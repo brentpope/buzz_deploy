@@ -141,15 +141,18 @@ run_backup_create() {
   fi
 
   cleanup_backup_trap() {
-    if [[ ${relay_was_running} -eq 1 || ${caddy_was_running} -eq 1 ]]; then
+    if [[ ${relay_was_running:-0} -eq 1 || ${caddy_was_running:-0} -eq 1 ]]; then
       log_info "Restoring previous running state..."
-      if ! run_docker_compose up -d --wait >/dev/null 2>&1; then
-        log_err "CRITICAL: Failed to restore services to running state following backup."
+      local services_to_restart=()
+      [[ ${relay_was_running:-0} -eq 1 ]] && services_to_restart+=(relay)
+      [[ ${caddy_was_running:-0} -eq 1 ]] && services_to_restart+=(caddy)
+      if ! run_docker_compose start --wait "${services_to_restart[@]}"; then
+        log_err "CRITICAL: Failed to restart ingress services following backup."
         recovery_failed=1
       fi
     fi
-    rm -rf "${stage_dir}" 2>/dev/null || true
-    if [[ -f "${tmp_tar}" ]]; then
+    rm -rf "${stage_dir:-}" 2>/dev/null || true
+    if [[ -n "${tmp_tar:-}" && -f "${tmp_tar}" ]]; then
       rm -f "${tmp_tar}" 2>/dev/null || true
     fi
   }
@@ -194,7 +197,9 @@ run_backup_create() {
     die 4 "Redis SAVE command failed"
   fi
 
-  run_filesystem_utility "${mode}" "${env_file}" "buzz-redis-data" "redis" "ro" "${stage_dir}/payload" "rw" "/target_host" cp /target/volume/dump.rdb /target_host/redis.rdb || die 4 "Failed to copy dump.rdb from Redis volume."
+  run_filesystem_utility "${mode}" "${env_file}" "buzz-redis-data" "redis" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
+    cp /target/volume/dump.rdb /target_host/redis.rdb && chmod 0644 /target_host/redis.rdb
+  " || die 4 "Failed to copy dump.rdb from Redis volume."
 
   if [[ ! -s "${stage_dir}/payload/redis.rdb" ]]; then
     die 4 "Redis RDB export produced empty file"
@@ -246,7 +251,7 @@ with open(inv_path, "w") as fp:
 EOF
 
   run_filesystem_utility "${mode}" "${env_file}" "buzz-minio-data" "minio" "ro" "${stage_dir}" "rw" "/target_host" sh -c "
-    cd /target_host/minio_raw && tar -cf /target_host/payload/minio.objects.tar .
+    cd /target_host/minio_raw && tar -cf /target_host/payload/minio.objects.tar . && chmod 0644 /target_host/payload/minio.objects.tar
   " || die 4 "Failed to create minio.objects.tar."
 
   rm -rf "${stage_dir}/minio_raw"
@@ -254,7 +259,7 @@ EOF
   # Export 4: Git repository storage data
   log_info "Exporting Git repository storage data..."
   run_filesystem_utility "${mode}" "${env_file}" "buzz-git-data" "git" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
-    cd /target/volume && tar -cf /target_host/git.volume.tar .
+    cd /target/volume && tar -cf /target_host/git.volume.tar . && chmod 0644 /target_host/git.volume.tar
   " || die 4 "Git data export failed."
 
   # Generate git-inventory.json

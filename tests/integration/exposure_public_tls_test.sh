@@ -5,6 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${SCRIPT_DIR}/tests/test-helper.sh"
+source "${SCRIPT_DIR}/tests/integration/docker_test_helpers.sh"
 
 echo "=== Running Disposable Docker Integration: Public TLS & Transition to Local ==="
 
@@ -14,70 +15,25 @@ HTTP_PORT=$(( 20000 + RANDOM % 10000 ))
 CADDY_HTTP=$(( 30000 + RANDOM % 5000 ))
 CADDY_HTTPS=$(( 35000 + RANDOM % 5000 ))
 TEST_WORKDIR="$(mktemp -d)"
+NATIVE_PLATFORM="$(get_docker_platform)"
+CLEANUP_COMPLETE=0
 
 cleanup_docker_resources() {
-  echo "[CLEANUP] Tearing down disposable project ${DISPOSABLE_PROJECT}..."
-  if [[ "${DISPOSABLE_PROJECT}" == "buzz-prod" ]]; then
-    echo "[ERROR] Refusing cleanup for protected project 'buzz-prod'" >&2
-    return 1
+  local original_status=$?
+  local cleanup_status=0
+  trap - EXIT INT TERM
+  if [[ ${CLEANUP_COMPLETE} -eq 0 ]]; then
+    cleanup_disposable_docker_project "${DISPOSABLE_PROJECT}" "${TEST_WORKDIR}" "${NATIVE_PLATFORM}" || cleanup_status=1
+    rm -rf "${TEST_WORKDIR}" || cleanup_status=1
   fi
-
-  if command -v docker >/dev/null 2>&1; then
-    local native_platform="linux/amd64"
-    if [[ -f "${SCRIPT_DIR}/lib/buzz-deploy/common.sh" ]]; then
-      # shellcheck source=lib/buzz-deploy/common.sh
-      source "${SCRIPT_DIR}/lib/buzz-deploy/common.sh" 2>/dev/null || true
-      if command -v get_docker_platform >/dev/null 2>&1; then
-        native_platform="$(get_docker_platform 2>/dev/null || echo "linux/amd64")"
-      fi
-    fi
-
-    if [[ -d "${TEST_WORKDIR}" && -f "${TEST_WORKDIR}/deploy/compose/.env" ]]; then
-      local mode
-      mode="$(grep '^EXPOSURE_MODE=' "${TEST_WORKDIR}/deploy/compose/.env" | cut -d= -f2 || echo "public-tls")"
-      local compose_flags=(
-        "-p" "${DISPOSABLE_PROJECT}"
-        "--env-file" "${TEST_WORKDIR}/deploy/compose/.env"
-        "-f" "${TEST_WORKDIR}/deploy/compose/compose.yml"
-        "-f" "${TEST_WORKDIR}/deploy/overrides/compose.images.yml"
-      )
-      if [[ "${mode}" == "public-tls" ]]; then
-        compose_flags+=(
-          "-f" "${TEST_WORKDIR}/deploy/compose/compose.caddy.yml"
-          "-f" "${TEST_WORKDIR}/deploy/overrides/compose.caddy.images.yml"
-        )
-      else
-        compose_flags+=(
-          "-f" "${TEST_WORKDIR}/deploy/overrides/compose.local.yml"
-        )
-      fi
-
-      DOCKER_DEFAULT_PLATFORM="${native_platform}" BUZZ_DOCKER_PLATFORM="${native_platform}" \
-        docker compose "${compose_flags[@]}" down -v --remove-orphans || echo "[WARN] Compose down returned non-zero during cleanup" >&2
-    fi
-
-    local rem_c rem_v rem_n
-    rem_c="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-    if [[ -n "${rem_c}" ]]; then
-      echo "[CLEANUP] Removing residual containers for ${DISPOSABLE_PROJECT}: ${rem_c}" >&2
-      docker rm -f ${rem_c} || true
-    fi
-
-    rem_v="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-    if [[ -n "${rem_v}" ]]; then
-      echo "[CLEANUP] Removing residual volumes for ${DISPOSABLE_PROJECT}: ${rem_v}" >&2
-      docker volume rm -f ${rem_v} || true
-    fi
-
-    rem_n="$(docker network ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-    if [[ -n "${rem_n}" ]]; then
-      echo "[CLEANUP] Removing residual networks for ${DISPOSABLE_PROJECT}: ${rem_n}" >&2
-      docker network rm ${rem_n} || true
-    fi
+  if [[ ${original_status} -ne 0 ]]; then
+    exit "${original_status}"
   fi
-  rm -rf "${TEST_WORKDIR}" 2>/dev/null || true
+  exit "${cleanup_status}"
 }
-trap cleanup_docker_resources EXIT INT TERM
+trap cleanup_docker_resources EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cp -r "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/buzz-deploy" "${TEST_WORKDIR}/"
 chmod +x "${TEST_WORKDIR}/buzz-deploy" "${TEST_WORKDIR}/lib/buzz-deploy/"*.sh
@@ -105,6 +61,7 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
 
   # Assert 6 services in rendered public topology
   SERVICES="$(docker compose -p "${DISPOSABLE_PROJECT}" \
+    --env-file deploy/compose/.env \
     -f deploy/compose/compose.yml \
     -f deploy/overrides/compose.images.yml \
     -f deploy/compose/compose.caddy.yml \
@@ -117,6 +74,7 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
 
   # Helper must be absent
   if docker compose -p "${DISPOSABLE_PROJECT}" \
+    --env-file deploy/compose/.env \
     -f deploy/compose/compose.yml \
     -f deploy/overrides/compose.images.yml \
     -f deploy/compose/compose.caddy.yml \
@@ -131,33 +89,62 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
   fi
 
   log_info "4. Reconfiguring stack to local mode..."
-  ./buzz-deploy reconfigure --non-interactive --mode local
+  ./buzz-deploy reconfigure --non-interactive --mode local --http-port "${HTTP_PORT}"
   ./buzz-deploy restart
+
+  # Derive committed local port from .env
+  COMMITTED_HTTP_PORT="$(grep '^BUZZ_HTTP_PORT=' deploy/compose/.env | cut -d= -f2)"
+  if [[ -z "${COMMITTED_HTTP_PORT}" ]]; then
+    die 4 "BUZZ_HTTP_PORT missing from committed .env after reconfigure"
+  fi
+
+  if [[ "${COMMITTED_HTTP_PORT}" != "${HTTP_PORT}" ]]; then
+    die 4 "Committed BUZZ_HTTP_PORT (${COMMITTED_HTTP_PORT}) does not match requested port (${HTTP_PORT})"
+  fi
 
   # Assert Caddy container is removed
   if docker ps --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" --filter "name=caddy" --format '{{.Names}}' | grep -q "caddy"; then
     die 4 "Caddy container still running after transition to local mode"
   fi
 
-  # Assert relay is bound loopback-only
-  if ! curl -sf "http://127.0.0.1:${HTTP_PORT}/_readiness" >/dev/null; then
-    die 4 "Relay HTTP endpoint on 127.0.0.1:${HTTP_PORT}/_readiness not reachable after transition to local mode"
+  # Assert rendered local topology binds loopback-only on committed port
+  RENDERED_TOPOLOGY="$(docker compose -p "${DISPOSABLE_PROJECT}" \
+    --env-file deploy/compose/.env \
+    -f deploy/compose/compose.yml \
+    -f deploy/overrides/compose.images.yml \
+    -f deploy/overrides/compose.local.yml \
+    config --format json)"
+  python3 -c '
+import json
+import sys
+
+expected_port = int(sys.argv[1])
+config = json.load(sys.stdin)
+ports = config["services"]["relay"].get("ports", [])
+expected = [p for p in ports if p.get("target") == 3000]
+if len(expected) != 1:
+    raise SystemExit(f"Expected exactly one rendered relay port targeting 3000, got {ports!r}")
+port = expected[0]
+if port.get("host_ip") != "127.0.0.1" or int(port.get("published", 0)) != expected_port:
+    raise SystemExit(f"Rendered local relay port is not 127.0.0.1:{expected_port}:3000: {port!r}")
+' "${COMMITTED_HTTP_PORT}" <<< "${RENDERED_TOPOLOGY}"
+
+  # Assert relay is bound loopback-only and readiness succeeds on committed port
+  for _ in {1..15}; do
+    if curl -sf "http://127.0.0.1:${COMMITTED_HTTP_PORT}/_readiness" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  if ! curl -sf "http://127.0.0.1:${COMMITTED_HTTP_PORT}/_readiness" >/dev/null; then
+    die 4 "Relay HTTP endpoint on 127.0.0.1:${COMMITTED_HTTP_PORT}/_readiness not reachable after transition to local mode"
   fi
 
   ./buzz-deploy down
 )
 
-# Assert no residual resources remain
-REMAINING_CONTAINERS="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-REMAINING_VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-REMAINING_NETWORKS="$(docker network ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-
-if [[ -n "${REMAINING_CONTAINERS}" || -n "${REMAINING_VOLUMES}" || -n "${REMAINING_NETWORKS}" ]]; then
-  echo "FAIL: Residual Docker resources found for project ${DISPOSABLE_PROJECT}" >&2
-  [[ -n "${REMAINING_CONTAINERS}" ]] && echo "  Containers: ${REMAINING_CONTAINERS}" >&2
-  [[ -n "${REMAINING_VOLUMES}" ]] && echo "  Volumes: ${REMAINING_VOLUMES}" >&2
-  [[ -n "${REMAINING_NETWORKS}" ]] && echo "  Networks: ${REMAINING_NETWORKS}" >&2
-  exit 1
-fi
+cleanup_disposable_docker_project "${DISPOSABLE_PROJECT}" "${TEST_WORKDIR}" "${NATIVE_PLATFORM}"
+rm -rf "${TEST_WORKDIR}"
+CLEANUP_COMPLETE=1
 
 echo "PASS: Disposable Docker Integration Public TLS & Transition to Local verified."

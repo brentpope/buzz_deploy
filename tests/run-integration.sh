@@ -33,10 +33,11 @@ for test_script in "${SCRIPT_DIR}"/tests/integration/*_test.sh; do
   fi
 done
 
-# Post-suite safety assertion: check that no disposable test resources remain
-LEFTOVER_CONTAINERS="$(docker ps -a --format '{{.Names}} (project: {{.Label "com.docker.compose.project"}})' | grep -E 'buzz-(disp|ci)-' || true)"
-LEFTOVER_VOLUMES="$(docker volume ls --format '{{.Name}}' | grep -E 'buzz-(disp|ci)-' || true)"
-LEFTOVER_NETWORKS="$(docker network ls --format '{{.Name}}' | grep -E 'buzz-(disp|ci)-' || true)"
+# Post-suite safety assertion: inspect Compose project labels rather than
+# resource names, so only resources owned by disposable projects are matched.
+LEFTOVER_CONTAINERS="$(docker ps -a --format '{{.ID}} {{.Label "com.docker.compose.project"}}' | awk '$2 ~ /^buzz-(disp|ci)-/')"
+LEFTOVER_VOLUMES="$(docker volume ls --format '{{.Name}} {{.Label "com.docker.compose.project"}}' | awk '$2 ~ /^buzz-(disp|ci)-/')"
+LEFTOVER_NETWORKS="$(docker network ls --format '{{.ID}} {{.Label "com.docker.compose.project"}}' | awk '$2 ~ /^buzz-(disp|ci)-/')"
 
 if [[ -n "${LEFTOVER_CONTAINERS}" || -n "${LEFTOVER_VOLUMES}" || -n "${LEFTOVER_NETWORKS}" ]]; then
   echo "FAIL: Post-suite residual test resources detected!" >&2

@@ -216,6 +216,9 @@ run_minio_utility() {
   local host_dir="$3"
   shift 3
   local cmd=("$@")
+  if [[ ${#cmd[@]} -ne 3 || "${cmd[0]:-}" != "sh" || "${cmd[1]:-}" != "-c" ]]; then
+    die 4 "MinIO utility commands must use the fixed 'sh -c <script>' interface."
+  fi
 
   local util_image
   util_image="$(get_utility_image_digest "minio_client")" || die 4 "Failed to get minio_client utility image digest."
@@ -227,6 +230,9 @@ run_minio_utility() {
 
   local platform
   platform="$(get_docker_platform)"
+  local host_uid host_gid
+  host_uid="$(id -u)"
+  host_gid="$(id -g)"
 
   env -i \
     PATH="${PATH}" \
@@ -241,11 +247,16 @@ run_minio_utility() {
     DOCKER_DEFAULT_PLATFORM="${platform}" \
     BUZZ_DOCKER_PLATFORM="${platform}" \
     docker run --rm \
+      --entrypoint /bin/sh \
       --platform "${platform}" \
+      --user "${host_uid}:${host_gid}" \
       --read-only \
       --security-opt no-new-privileges:true \
+      --cap-drop ALL \
+      --tmpfs "/mc-config:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=${host_uid},gid=${host_gid}" \
+      -e MC_CONFIG_DIR=/mc-config \
       --network "${physical_net_name}" \
       -v "${host_dir}:/staging:rw" \
       "${util_image}" \
-      "${cmd[@]}"
+      -c "${cmd[2]}"
 }

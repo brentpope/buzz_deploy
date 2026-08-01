@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TEST_REPO_ROOT="${SCRIPT_DIR}"
 source "${SCRIPT_DIR}/tests/test-helper.sh"
 
 echo "=== Running utility runner unit tests ==="
@@ -32,5 +33,61 @@ if [[ ${PATH_RES} -eq 0 ]]; then
   echo "FAIL: validate_staging_mount_path should reject relative path" >&2
   exit 1
 fi
+
+# 3. MinIO runner must keep a read-only rootfs while providing only a narrow,
+# non-executable writable config tmpfs and a fixed shell command interface.
+SCRIPT_DIR="${TEST_REPO_ROOT}"
+setup_test_env
+RUNNER_REPO="${TEST_TMPDIR}/repo"
+RUNNER_BIN="${TEST_TMPDIR}/runner-bin"
+mkdir -p "${RUNNER_BIN}" "${TEST_TMPDIR}/staging"
+(
+  cd "${RUNNER_REPO}"
+  ./buzz-deploy init --non-interactive --mode local \
+    --owner-pubkey 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+)
+
+cat > "${RUNNER_BIN}/docker" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "compose" && "$*" == *"config --format json"* ]]; then
+  printf '%s\n' '{"networks":{"buzz-net":{"name":"buzz-disp-unit_buzz-net"}}}'
+  exit 0
+fi
+if [[ "${1:-}" == "run" ]]; then
+  printf '%s\n' "$*" > "$(dirname "$0")/captured-args"
+  exit 0
+fi
+exit 1
+MOCK
+chmod +x "${RUNNER_BIN}/docker"
+
+PATH="${RUNNER_BIN}:${PATH}" BUZZ_TEST_MODE=1 BUZZ_PROJECT_NAME=buzz-disp-unit \
+  run_minio_utility local "${RUNNER_REPO}/deploy/compose/.env" "${TEST_TMPDIR}/staging" \
+  sh -c "mc --version"
+
+RUN_ARGS="$(cat "${RUNNER_BIN}/captured-args")"
+assert_contains "${RUN_ARGS}" "--read-only" "MinIO runner root filesystem must stay read-only"
+assert_contains "${RUN_ARGS}" "--security-opt no-new-privileges:true" "MinIO runner must set no-new-privileges"
+assert_contains "${RUN_ARGS}" "--cap-drop ALL" "MinIO runner must drop all capabilities"
+assert_contains "${RUN_ARGS}" "--tmpfs /mc-config:rw,noexec,nosuid,nodev,size=8m,mode=0700" "MinIO config tmpfs contract missing"
+assert_contains "${RUN_ARGS}" "-e MC_CONFIG_DIR=/mc-config" "MinIO config directory environment missing"
+assert_contains "${RUN_ARGS}" "--network buzz-disp-unit_buzz-net" "MinIO runner network scope mismatch"
+assert_contains "${RUN_ARGS}" "--entrypoint /bin/sh" "MinIO runner fixed shell entrypoint missing"
+
+set +e
+(
+  PATH="${RUNNER_BIN}:${PATH}" BUZZ_TEST_MODE=1 BUZZ_PROJECT_NAME=buzz-disp-unit \
+    run_minio_utility local "${RUNNER_REPO}/deploy/compose/.env" "${TEST_TMPDIR}/staging" mc --version
+) >/dev/null 2>&1
+INVALID_CMD_STATUS=$?
+set -e
+if [[ ${INVALID_CMD_STATUS} -eq 0 ]]; then
+  echo "FAIL: MinIO runner accepted a command outside the fixed shell interface" >&2
+  exit 1
+fi
+
+teardown_test_env
 
 echo "PASS: Utility runner unit tests passed."

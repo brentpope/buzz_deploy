@@ -5,6 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${SCRIPT_DIR}/tests/test-helper.sh"
+source "${SCRIPT_DIR}/tests/integration/docker_test_helpers.sh"
 
 echo "=== Running Docker Integration: QEMU / arm64 Runtime Container Gate ==="
 
@@ -15,6 +16,7 @@ fi
 
 export BUZZ_DOCKER_PLATFORM=linux/arm64
 export DOCKER_DEFAULT_PLATFORM=linux/arm64
+DISPOSABLE_PROJECT="buzz-disp-arm64-$(date +%s)_${RANDOM}"
 
 LOCK_FILE="${SCRIPT_DIR}/deploy/upstream.lock.json"
 
@@ -54,7 +56,17 @@ for name, details in all_items.items():
     elif name == "caddy":
         cmd = ["docker", "run", "--rm", "--platform", "linux/arm64", rt, "caddy", "version"]
     elif name == "minio-init" or name == "minio_client":
-        cmd = ["docker", "run", "--rm", "--platform", "linux/arm64", rt, "mc", "--version"]
+        uid = str(os.getuid())
+        gid = str(os.getgid())
+        cmd = [
+            "docker", "run", "--rm", "--entrypoint", "/bin/sh",
+            "--platform", "linux/arm64", "--user", f"{uid}:{gid}",
+            "--read-only", "--security-opt", "no-new-privileges:true",
+            "--cap-drop", "ALL", "--network", "none",
+            "--tmpfs", f"/mc-config:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid={uid},gid={gid}",
+            "-e", "MC_CONFIG_DIR=/mc-config", rt,
+            "-c", 'mc --version && test -w "${MC_CONFIG_DIR}"',
+        ]
     elif name == "filesystem":
         cmd = ["docker", "run", "--rm", "--platform", "linux/arm64", rt, "uname", "-m"]
     elif name == "minio":
@@ -77,8 +89,28 @@ for name, details in all_items.items():
 
 EOF
 
-# 2. Render arm64 Compose topology
+# 2. Render arm64 Compose topology without resolving the service-level .env.
+# `config` creates no Docker resources, so no Compose `down` operation is needed.
 TMP_ENV="$(mktemp)"
+CLEANUP_COMPLETE=0
+
+cleanup_arm64() {
+  local original_status=$?
+  local cleanup_status=0
+  trap - EXIT INT TERM
+  if [[ ${CLEANUP_COMPLETE} -eq 0 ]]; then
+    rm -f "${TMP_ENV}" || cleanup_status=1
+    assert_no_exact_project_resources "${DISPOSABLE_PROJECT}" || cleanup_status=1
+  fi
+  if [[ ${original_status} -ne 0 ]]; then
+    exit "${original_status}"
+  fi
+  exit "${cleanup_status}"
+}
+trap cleanup_arm64 EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 cat <<EOF > "${TMP_ENV}"
 EXPOSURE_MODE=local
 POSTGRES_USER=buzz
@@ -92,15 +124,14 @@ RELAY_OWNER_PUBKEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 BUZZ_HTTP_PORT=3000
 EOF
 
-DOCKER_DEFAULT_PLATFORM=linux/arm64 BUZZ_DOCKER_PLATFORM=linux/arm64 docker compose -p test-arm64 --env-file "${TMP_ENV}" \
+DOCKER_DEFAULT_PLATFORM=linux/arm64 BUZZ_DOCKER_PLATFORM=linux/arm64 docker compose -p "${DISPOSABLE_PROJECT}" --env-file "${TMP_ENV}" \
   -f "${SCRIPT_DIR}/deploy/compose/compose.yml" \
   -f "${SCRIPT_DIR}/deploy/overrides/compose.images.yml" \
   -f "${SCRIPT_DIR}/deploy/overrides/compose.local.yml" \
-  config --quiet
+  config --no-env-resolution --quiet
 
 rm -f "${TMP_ENV}"
-
-# Clean up test-arm64 project resources if any were created
-docker compose -p test-arm64 down --remove-orphans 2>/dev/null || true
+assert_no_exact_project_resources "${DISPOSABLE_PROJECT}"
+CLEANUP_COMPLETE=1
 
 echo "PASS: QEMU arm64 container execution probes and topology render verified (gate check only; full stack execution tested on native platform)."

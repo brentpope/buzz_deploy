@@ -5,6 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${SCRIPT_DIR}/tests/test-helper.sh"
+source "${SCRIPT_DIR}/tests/integration/docker_test_helpers.sh"
 
 echo "=== Running Disposable Docker Integration: Backup & Destructive Restore with Sentinels ==="
 
@@ -13,70 +14,25 @@ DISPOSABLE_PROJECT="buzz-disp-br-${TEST_UUID}"
 HTTP_PORT=$(( 20000 + RANDOM % 10000 ))
 TEST_WORKDIR="$(mktemp -d)"
 OUT_DIR="$(mktemp -d)"
+NATIVE_PLATFORM="$(get_docker_platform)"
+CLEANUP_COMPLETE=0
 
 cleanup_docker_resources() {
-  echo "[CLEANUP] Tearing down disposable project ${DISPOSABLE_PROJECT}..."
-  if [[ "${DISPOSABLE_PROJECT}" == "buzz-prod" ]]; then
-    echo "[ERROR] Refusing cleanup for protected project 'buzz-prod'" >&2
-    return 1
+  local original_status=$?
+  local cleanup_status=0
+  trap - EXIT INT TERM
+  if [[ ${CLEANUP_COMPLETE} -eq 0 ]]; then
+    cleanup_disposable_docker_project "${DISPOSABLE_PROJECT}" "${TEST_WORKDIR}" "${NATIVE_PLATFORM}" || cleanup_status=1
+    rm -rf "${TEST_WORKDIR}" "${OUT_DIR}" || cleanup_status=1
   fi
-
-  if command -v docker >/dev/null 2>&1; then
-    local native_platform="linux/amd64"
-    if [[ -f "${SCRIPT_DIR}/lib/buzz-deploy/common.sh" ]]; then
-      # shellcheck source=lib/buzz-deploy/common.sh
-      source "${SCRIPT_DIR}/lib/buzz-deploy/common.sh" 2>/dev/null || true
-      if command -v get_docker_platform >/dev/null 2>&1; then
-        native_platform="$(get_docker_platform 2>/dev/null || echo "linux/amd64")"
-      fi
-    fi
-
-    if [[ -d "${TEST_WORKDIR}" && -f "${TEST_WORKDIR}/deploy/compose/.env" ]]; then
-      local mode
-      mode="$(grep '^EXPOSURE_MODE=' "${TEST_WORKDIR}/deploy/compose/.env" | cut -d= -f2 || echo "local")"
-      local compose_flags=(
-        "-p" "${DISPOSABLE_PROJECT}"
-        "--env-file" "${TEST_WORKDIR}/deploy/compose/.env"
-        "-f" "${TEST_WORKDIR}/deploy/compose/compose.yml"
-        "-f" "${TEST_WORKDIR}/deploy/overrides/compose.images.yml"
-      )
-      if [[ "${mode}" == "public-tls" ]]; then
-        compose_flags+=(
-          "-f" "${TEST_WORKDIR}/deploy/compose/compose.caddy.yml"
-          "-f" "${TEST_WORKDIR}/deploy/overrides/compose.caddy.images.yml"
-        )
-      else
-        compose_flags+=(
-          "-f" "${TEST_WORKDIR}/deploy/overrides/compose.local.yml"
-        )
-      fi
-
-      DOCKER_DEFAULT_PLATFORM="${native_platform}" BUZZ_DOCKER_PLATFORM="${native_platform}" \
-        docker compose "${compose_flags[@]}" down -v --remove-orphans || echo "[WARN] Compose down returned non-zero during cleanup" >&2
-    fi
-
-    local rem_c rem_v rem_n
-    rem_c="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-    if [[ -n "${rem_c}" ]]; then
-      echo "[CLEANUP] Removing residual containers for ${DISPOSABLE_PROJECT}: ${rem_c}" >&2
-      docker rm -f ${rem_c} || true
-    fi
-
-    rem_v="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-    if [[ -n "${rem_v}" ]]; then
-      echo "[CLEANUP] Removing residual volumes for ${DISPOSABLE_PROJECT}: ${rem_v}" >&2
-      docker volume rm -f ${rem_v} || true
-    fi
-
-    rem_n="$(docker network ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-    if [[ -n "${rem_n}" ]]; then
-      echo "[CLEANUP] Removing residual networks for ${DISPOSABLE_PROJECT}: ${rem_n}" >&2
-      docker network rm ${rem_n} || true
-    fi
+  if [[ ${original_status} -ne 0 ]]; then
+    exit "${original_status}"
   fi
-  rm -rf "${TEST_WORKDIR}" "${OUT_DIR:-}" 2>/dev/null || true
+  exit "${cleanup_status}"
 }
-trap cleanup_docker_resources EXIT INT TERM
+trap cleanup_docker_resources EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cp -r "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/buzz-deploy" "${TEST_WORKDIR}/"
 chmod +x "${TEST_WORKDIR}/buzz-deploy" "${TEST_WORKDIR}/lib/buzz-deploy/"*.sh
@@ -107,23 +63,22 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
 
   MC_IMG="$(python3 -c 'import json; print(json.load(open("deploy/upstream.lock.json"))["utilities"]["minio_client"]["runtime"])')"
   FS_IMG="$(python3 -c 'import json; print(json.load(open("deploy/upstream.lock.json"))["utilities"]["filesystem"]["runtime"])')"
-  NET_NAME="${DISPOSABLE_PROJECT}_buzz-net"
-  GIT_VOL="${DISPOSABLE_PROJECT}_buzz-git-data"
+  NET_NAME="$(resolve_single_project_resource "${DISPOSABLE_PROJECT}" networks production)"
+  GIT_VOL="$(resolve_single_project_resource "${DISPOSABLE_PROJECT}" volumes git)"
 
-  STAGING_TMP="$(mktemp -d)"
+  STAGING_TMP="${TEST_WORKDIR}/mc-seed"
+  mkdir -p "${STAGING_TMP}"
   echo "minio_sentinel_data_777" > "${STAGING_TMP}/sentinel.txt"
 
-  docker run --rm --read-only --network "${NET_NAME}" -v "${STAGING_TMP}:/staging:ro" "${MC_IMG}" sh -c "
+  run_test_minio_client "${NATIVE_PLATFORM}" "${NET_NAME}" "${STAGING_TMP}" ro "${MC_IMG}" "
     mc alias set myminio http://minio:9000 '${S3_KEY}' '${S3_SEC}' >/dev/null &&
     mc cp /staging/sentinel.txt myminio/'${S3_BUCKET}'/sentinel.txt
   "
   rm -rf "${STAGING_TMP}"
 
   # Git sentinel (bare repository created in buzz-git-data volume)
-  docker run --rm --read-only -v "${GIT_VOL}:/target/volume:rw" "${FS_IMG}" sh -c "
+  docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --network none -v "${GIT_VOL}:/target/volume:rw" "${FS_IMG}" sh -c "
     mkdir -p /target/volume/test_repo.git &&
-    cd /target/volume/test_repo.git &&
-    git init --bare &&
     echo 'git_sentinel_ref_666' > /target/volume/test_repo.git/sentinel_ref
   "
 
@@ -155,7 +110,7 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
   docker compose -p "${DISPOSABLE_PROJECT}" exec -T postgres psql -U buzz -d buzz -c "DROP TABLE sentinel_tb;"
   docker compose -p "${DISPOSABLE_PROJECT}" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli FLUSHALL' >/dev/null
 
-  docker run --rm --read-only -v "${GIT_VOL}:/target/volume:rw" "${FS_IMG}" sh -c "
+  docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --network none -v "${GIT_VOL}:/target/volume:rw" "${FS_IMG}" sh -c "
     rm -rf /target/volume/*
   "
 
@@ -176,8 +131,9 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
   fi
 
   # MinIO check
-  STAGING_OUT="$(mktemp -d)"
-  docker run --rm --read-only --network "${NET_NAME}" -v "${STAGING_OUT}:/staging:rw" "${MC_IMG}" sh -c "
+  STAGING_OUT="${TEST_WORKDIR}/mc-verify"
+  mkdir -p "${STAGING_OUT}"
+  run_test_minio_client "${NATIVE_PLATFORM}" "${NET_NAME}" "${STAGING_OUT}" rw "${MC_IMG}" "
     mc alias set myminio http://minio:9000 '${S3_KEY}' '${S3_SEC}' >/dev/null &&
     mc cp myminio/'${S3_BUCKET}'/sentinel.txt /staging/sentinel.txt
   "
@@ -188,7 +144,7 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
   fi
 
   # Git check
-  GIT_REST="$(docker run --rm --read-only -v "${GIT_VOL}:/target/volume:ro" "${FS_IMG}" cat /target/volume/test_repo.git/sentinel_ref | tr -d '\r\n')"
+  GIT_REST="$(docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --cap-drop ALL --network none -v "${GIT_VOL}:/target/volume:ro" "${FS_IMG}" cat /target/volume/test_repo.git/sentinel_ref | tr -d '\r\n')"
   if [[ "${GIT_REST}" != "git_sentinel_ref_666" ]]; then
     die 4 "Git sentinel restoration failed. Got '${GIT_REST}'"
   fi
@@ -196,17 +152,8 @@ export BUZZ_PROJECT_NAME="${DISPOSABLE_PROJECT}"
   ./buzz-deploy down
 )
 
-# Assert no residual resources remain
-REMAINING_CONTAINERS="$(docker ps -a -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-REMAINING_VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-REMAINING_NETWORKS="$(docker network ls -q --filter "label=com.docker.compose.project=${DISPOSABLE_PROJECT}" 2>/dev/null || true)"
-
-if [[ -n "${REMAINING_CONTAINERS}" || -n "${REMAINING_VOLUMES}" || -n "${REMAINING_NETWORKS}" ]]; then
-  echo "FAIL: Residual Docker resources found for project ${DISPOSABLE_PROJECT}" >&2
-  [[ -n "${REMAINING_CONTAINERS}" ]] && echo "  Containers: ${REMAINING_CONTAINERS}" >&2
-  [[ -n "${REMAINING_VOLUMES}" ]] && echo "  Volumes: ${REMAINING_VOLUMES}" >&2
-  [[ -n "${REMAINING_NETWORKS}" ]] && echo "  Networks: ${REMAINING_NETWORKS}" >&2
-  exit 1
-fi
+cleanup_disposable_docker_project "${DISPOSABLE_PROJECT}" "${TEST_WORKDIR}" "${NATIVE_PLATFORM}"
+rm -rf "${TEST_WORKDIR}" "${OUT_DIR}"
+CLEANUP_COMPLETE=1
 
 echo "PASS: Disposable Docker Integration Backup & Destructive Restore verified with zero resource leaks."

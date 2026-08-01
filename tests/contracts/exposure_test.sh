@@ -18,9 +18,11 @@ if ! grep -q "127.0.0.1" "${LOCAL_OVERRIDE}"; then
   exit 1
 fi
 
-# 2. Local override must use !reset or clear default 0.0.0.0 bind
-if ! grep -q "!reset" "${LOCAL_OVERRIDE}"; then
-  echo "FAIL: deploy/overrides/compose.local.yml must reset ports list" >&2
+# 2. Local override must replace the upstream ports list. Compose's !reset tag
+# clears the list entirely; !override both removes 0.0.0.0 and installs the
+# required loopback mapping.
+if ! grep -q "ports: !override" "${LOCAL_OVERRIDE}"; then
+  echo "FAIL: deploy/overrides/compose.local.yml must replace the ports list" >&2
   exit 1
 fi
 

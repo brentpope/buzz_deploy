@@ -187,8 +187,17 @@ EOF
   " || die 4 "Failed to restore Git payload."
 
   log_info "Restoring Redis RDB snapshot..."
+  # The digest-pinned Redis 7 image runs as UID 999/GID 1000 and prioritizes
+  # its multipart AOF when append-only mode is enabled. Install the RDB as both
+  # the conventional snapshot and the AOF base with least-privilege modes.
   run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-redis-data" "redis" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" sh -c "
-    cp /target_host/redis.rdb /target/volume/dump.rdb
+    rm -rf /target/volume/* &&
+    install -o 999 -g 1000 -m 0640 /target_host/redis.rdb /target/volume/dump.rdb &&
+    install -d -o 999 -g 1000 -m 0750 /target/volume/appendonlydir &&
+    install -o 999 -g 1000 -m 0640 /target_host/redis.rdb /target/volume/appendonlydir/appendonly.aof.1.base.rdb &&
+    printf '%s\n' 'file appendonly.aof.1.base.rdb seq 1 type b' > /target/volume/appendonlydir/appendonly.aof.manifest &&
+    chown 999:1000 /target/volume/appendonlydir/appendonly.aof.manifest &&
+    chmod 0640 /target/volume/appendonlydir/appendonly.aof.manifest
   " || die 4 "Failed to restore Redis payload."
 
   if [[ "${restore_mode}" == "public-tls" ]]; then
