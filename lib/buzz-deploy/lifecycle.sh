@@ -33,8 +33,12 @@ validate_active_lock_before_up() {
   if [[ ! -f "${active_lock}" ]]; then
     # Check if managed resources already exist on Docker host
     local project_containers project_volumes
-    project_containers="$(docker ps -a -q --filter "label=com.docker.compose.project=${PROJECT_NAME:-buzz-prod}" 2>/dev/null || true)"
-    project_volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT_NAME:-buzz-prod}" 2>/dev/null || true)"
+    if ! project_containers="$(docker ps -a -q --filter "label=com.docker.compose.project=${PROJECT_NAME:-buzz-prod}")"; then
+      die 4 "First start refused: Docker container inventory could not be queried."
+    fi
+    if ! project_volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT_NAME:-buzz-prod}")"; then
+      die 4 "First start refused: Docker volume inventory could not be queried."
+    fi
 
     if [[ -n "${project_containers}" || -n "${project_volumes}" ]]; then
       die 4 "No active deployment lock found at ${active_lock}, but managed Docker resources already exist for project '${PROJECT_NAME:-buzz-prod}'. Implicit adoption refused."

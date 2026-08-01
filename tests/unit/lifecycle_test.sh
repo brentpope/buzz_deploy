@@ -41,6 +41,16 @@ if [[ -f "${STATE_DIR}/active-lock.json" ]]; then
 fi
 assert_all_mutators_refused "missing active lock"
 
+# An unavailable Docker inventory is not evidence that first start is safe.
+touch "${TEST_TMPDIR}/bin/fail-resource-query"
+: > "${MUTATION_LOG}"
+assert_status 4 bash -c "cd ${FAKE_REPO} && ./buzz-deploy up"
+if [[ -s "${MUTATION_LOG}" || -f "${STATE_DIR}/active-lock.json" ]]; then
+  echo "FAIL: First up mutated state after Docker resource inventory failed." >&2
+  exit 1
+fi
+rm -f "${TEST_TMPDIR}/bin/fail-resource-query"
+
 # 2. Run up and verify active-lock.json is created after success
 (
   cd "${FAKE_REPO}"

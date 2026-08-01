@@ -69,6 +69,9 @@ if [[ "${1:-}" == "volume" ]]; then
     exit 0
   fi
   if [[ "${cmd}" == "ls" ]]; then
+    if [[ -f "$(dirname "$0")/fail-resource-query" ]]; then
+      exit 42
+    fi
     exit 0
   fi
   exit 0
@@ -135,6 +138,9 @@ if [[ "${1:-}" == "run" ]]; then
 fi
 
 if [[ "${1:-}" == "ps" ]]; then
+  if [[ -f "$(dirname "$0")/fail-resource-query" ]]; then
+    exit 42
+  fi
   exit 0
 fi
 

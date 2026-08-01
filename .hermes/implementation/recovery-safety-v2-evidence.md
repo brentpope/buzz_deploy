@@ -542,3 +542,22 @@ Result: all exited 0. The exact MinIO client capability set now reflects the
 runtime-proven `sh` and `mc` surface. Explicit unlock failures return 4, while
 unlock failures during an existing failure are reported without replacing the
 primary exit status.
+
+### First-start Docker inventory failure red
+
+Command: `bash tests/unit/lifecycle_test.sh`
+
+Result: exit 1. When both Docker resource queries returned fixture status 42,
+the first-start path treated the unavailable inventory as empty and started:
+
+```text
+FAIL: ... ./buzz-deploy up exited with status 0, expected 4
+```
+
+### First-start Docker inventory failure green
+
+Command: `bash tests/unit/lifecycle_test.sh`
+
+Result: exit 0. First start now returns 4 before Docker/state mutation if
+either the exact-project container inventory or volume inventory cannot be
+queried; all existing lifecycle guard cases remained green.
