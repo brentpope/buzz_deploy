@@ -21,9 +21,34 @@ STAGE_DIR="${TMP_DIR}/valid_stage"
 mkdir -p "${STAGE_DIR}/metadata" "${STAGE_DIR}/payload"
 
 cp "${LOCK_FILE}" "${STAGE_DIR}/metadata/source-lock.json"
-echo '{"bucket": "buzz-media"}' > "${STAGE_DIR}/metadata/minio-inventory.json"
-echo '{"volume_format_version": 1}' > "${STAGE_DIR}/metadata/git-inventory.json"
-echo 'EXPOSURE_MODE=local' > "${STAGE_DIR}/payload/config.env"
+echo '{"bucket":"buzz-media","versioning":false,"retention":false,"encryption":false,"object_count":0,"total_bytes":0,"objects":[]}' > "${STAGE_DIR}/metadata/minio-inventory.json"
+echo '{"volume_format_version":1,"entry_count":0,"entries":[]}' > "${STAGE_DIR}/metadata/git-inventory.json"
+cat > "${STAGE_DIR}/payload/config.env" <<EOF
+BUZZ_IMAGE=$(python3 -c 'import json; print(json.load(open("'"${LOCK_FILE}"'"))["images"]["relay"]["runtime"])')
+EXPOSURE_MODE=local
+BUZZ_HTTP_PORT=3000
+CADDY_HTTP_PORT=80
+CADDY_HTTPS_PORT=443
+BUZZ_DOMAIN=127.0.0.1
+RELAY_URL=ws://127.0.0.1:3000
+BUZZ_MEDIA_BASE_URL=http://127.0.0.1:3000/media
+BUZZ_MEDIA_SERVER_DOMAIN=127.0.0.1
+BUZZ_CORS_ORIGINS=http://127.0.0.1:3000,http://localhost:3000
+BUZZ_REQUIRE_AUTH_TOKEN=true
+BUZZ_REQUIRE_RELAY_MEMBERSHIP=true
+BUZZ_AUTO_MIGRATE=true
+BUZZ_GIT_CONFORMANCE_PROBE=true
+RELAY_OWNER_PUBKEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+BUZZ_RELAY_PRIVATE_KEY=1111111111111111111111111111111111111111111111111111111111111111
+BUZZ_GIT_HOOK_HMAC_SECRET=2222222222222222222222222222222222222222222222222222222222222222
+POSTGRES_USER=buzz
+POSTGRES_DB=buzz
+POSTGRES_PASSWORD=unit-postgres-secret
+REDIS_PASSWORD=unit-redis-secret
+BUZZ_S3_ACCESS_KEY=unit-minio-access
+BUZZ_S3_SECRET_KEY=unit-minio-secret
+BUZZ_S3_BUCKET=buzz-media
+EOF
 printf "PGDMP56789" > "${STAGE_DIR}/payload/postgresql.dump"
 printf "REDIS12345" > "${STAGE_DIR}/payload/redis.rdb"
 EMPTY_TAR_SRC="${TMP_DIR}/empty_tar_src"
@@ -51,16 +76,29 @@ rel_components = [
 ]
 
 components_map = {}
+media_types = {
+    "metadata/source-lock.json": "application/json",
+    "metadata/minio-inventory.json": "application/json",
+    "metadata/git-inventory.json": "application/json",
+    "payload/config.env": "text/plain",
+    "payload/postgresql.dump": "application/vnd.postgresql.custom",
+    "payload/redis.rdb": "application/x-redis-rdb",
+    "payload/minio.objects.tar": "application/x-tar",
+    "payload/git.volume.tar": "application/x-tar"
+}
 for rel in rel_components:
     full_p = os.path.join(stage_dir, rel)
     sz = os.path.getsize(full_p)
     with open(full_p, "rb") as fp:
         h = hashlib.sha256(fp.read()).hexdigest()
     components_map[rel] = {
-        "media_type": "application/octet-stream",
+        "media_type": media_types[rel],
         "size_bytes": sz,
         "sha256": h
     }
+
+with open(os.path.join(stage_dir, "metadata/source-lock.json")) as fp:
+    lock = json.load(fp)
 
 manifest = {
     "protocol": "buzz-deploy-backup/v2",
@@ -69,11 +107,17 @@ manifest = {
     "wrapper_version": "1.0.0",
     "project_name": "test-proj",
     "exposure_mode": "local",
+    "deployment_id": "sha256:" + lock_sha,
     "upstream_commit": commit,
     "source_lock_sha256": lock_sha,
-    "images": {},
-    "utilities": {},
-    "stores": {},
+    "images": {k: v["runtime"] for k, v in lock["images"].items()},
+    "utilities": {k: v["runtime"] for k, v in lock["utilities"].items()},
+    "stores": {
+        "postgresql": {"db": "buzz", "user": "buzz", "major_version": 17, "dump_kind": "custom"},
+        "redis": {"major_version": 7, "format": "rdb"},
+        "minio": {"volume_format_version": 1, "bucket": "buzz-media"},
+        "git": {"volume_format_version": 1}
+    },
     "components": components_map
 }
 
@@ -95,7 +139,81 @@ python3 "${SCRIPT_DIR}/lib/buzz-deploy/archive_protocol.py" validate \
 
 echo "OK: Valid archive validation passed."
 
-# 2. Test traversal attack rejection
+# Build structurally valid adversarial archives without changing the valid stage.
+UNSUPPORTED_MODE_TAR="${TMP_DIR}/unsupported-mode.tar.gz"
+MISSING_SIZE_TAR="${TMP_DIR}/missing-size.tar.gz"
+EXTRA_UTILITY_TAR="${TMP_DIR}/extra-utility.tar.gz"
+python3 - "${STAGE_DIR}" "${UNSUPPORTED_MODE_TAR}" "${MISSING_SIZE_TAR}" "${EXTRA_UTILITY_TAR}" <<'EOF'
+import copy, io, json, os, sys, tarfile
+
+stage = sys.argv[1]
+with open(os.path.join(stage, "manifest.json")) as f:
+    base = json.load(f)
+
+variants = []
+unsupported = copy.deepcopy(base)
+unsupported["exposure_mode"] = "destructive-attacker-mode"
+variants.append((sys.argv[2], unsupported))
+
+missing_size = copy.deepcopy(base)
+del missing_size["components"]["payload/config.env"]["size_bytes"]
+variants.append((sys.argv[3], missing_size))
+
+extra_utility = copy.deepcopy(base)
+extra_utility["utilities"]["attacker"] = "example.invalid/tool@sha256:" + ("0" * 64)
+variants.append((sys.argv[4], extra_utility))
+
+for output, manifest in variants:
+    encoded = json.dumps(manifest).encode()
+    with tarfile.open(output, "w:gz") as tar:
+        for root, _, files in os.walk(stage):
+            for name in files:
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, stage)
+                if rel == "manifest.json":
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(encoded)
+                    info.mode = 0o600
+                    tar.addfile(info, io.BytesIO(encoded))
+                else:
+                    tar.add(full, arcname=rel)
+EOF
+
+# 2. Unsupported modes are never valid local plans or archive modes.
+if python3 "${SCRIPT_DIR}/lib/buzz-deploy/archive_protocol.py" validate \
+  --archive "${UNSUPPORTED_MODE_TAR}" \
+  --staging-dir "${TMP_DIR}/extract_unsupported" \
+  --expected-project "test-proj" \
+  --expected-mode "destructive-attacker-mode" \
+  --lock-file "${LOCK_FILE}" >/dev/null 2>&1; then
+  echo "FAIL: Unsupported archive/local-plan mode was accepted" >&2
+  exit 1
+fi
+echo "OK: Unsupported mode rejected."
+
+# 3. Component sizes and digests are mandatory.
+if python3 "${SCRIPT_DIR}/lib/buzz-deploy/archive_protocol.py" validate \
+  --archive "${MISSING_SIZE_TAR}" \
+  --staging-dir "${TMP_DIR}/extract_missing_size" \
+  --expected-project "test-proj" --expected-mode local \
+  --lock-file "${LOCK_FILE}" >/dev/null 2>&1; then
+  echo "FAIL: Component without size_bytes was accepted" >&2
+  exit 1
+fi
+echo "OK: Missing component size rejected."
+
+# 4. Provenance membership must match the immutable source lock exactly.
+if python3 "${SCRIPT_DIR}/lib/buzz-deploy/archive_protocol.py" validate \
+  --archive "${EXTRA_UTILITY_TAR}" \
+  --staging-dir "${TMP_DIR}/extract_extra_utility" \
+  --expected-project "test-proj" --expected-mode local \
+  --lock-file "${LOCK_FILE}" >/dev/null 2>&1; then
+  echo "FAIL: Manifest with extra utility provenance was accepted" >&2
+  exit 1
+fi
+echo "OK: Extra utility provenance rejected."
+
+# 5. Test traversal attack rejection
 TRAVERSAL_TAR="${TMP_DIR}/traversal.tar.gz"
 python3 - "${STAGE_DIR}" "${TRAVERSAL_TAR}" << 'EOF'
 import tarfile, sys, os
@@ -121,7 +239,7 @@ if [[ ${TRAV_RES} -eq 0 ]]; then
 fi
 echo "OK: Path traversal attack rejected."
 
-# 3. Test checksum mismatch rejection
+# 6. Test checksum mismatch rejection
 BAD_HASH_TAR="${TMP_DIR}/bad_hash.tar.gz"
 python3 - "${STAGE_DIR}" "${BAD_HASH_TAR}" << 'EOF'
 import json, tarfile, sys, os

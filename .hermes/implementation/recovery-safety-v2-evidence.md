@@ -74,3 +74,100 @@ socket/data/exec root and must fail explicitly when that prerequisite is absent.
 
 Focused red and corresponding green runs will be appended here before each
 phase commit.
+
+### Restore/archive strict-schema red
+
+Command:
+
+```text
+bash tests/unit/archive_protocol_test.sh
+```
+
+Result: exit 1, as intended against the baseline implementation.
+
+```text
+=== Running archive protocol unit tests ===
+CREATE_SUCCESS
+OK: Valid archive validation passed.
+FAIL: Unsupported archive/local-plan mode was accepted
+```
+
+The failure proves an archive-controlled unsupported mode was accepted when the
+caller echoed that mode back as its expected value. Later cases in the same
+focused test also require mandatory component size/digest metadata and exact
+utility provenance membership.
+
+### Restore/archive strict-schema green
+
+Command: `bash tests/unit/archive_protocol_test.sh`
+
+Result: exit 0.
+
+```text
+OK: Valid archive validation passed.
+OK: Unsupported mode rejected.
+OK: Missing component size rejected.
+OK: Extra utility provenance rejected.
+OK: Path traversal attack rejected.
+OK: Checksum mismatch rejected.
+PASS: Archive protocol unit tests passed.
+```
+
+### Local RestorePlan red
+
+Command: `bash tests/unit/restore_plan_test.sh`
+
+Result: exit 2, as intended. The initialized local configuration succeeded,
+then the focused test failed because the baseline has no local RestorePlan
+implementation:
+
+```text
+python3: can't open file '.../lib/buzz-deploy/restore_plan.py': [Errno 2] No such file or directory
+```
+
+### Local RestorePlan green
+
+Command: `bash tests/unit/restore_plan_test.sh`
+
+Result: exit 0. The test proved a local plan contains only local project/mode,
+the exact four local volume targets, lock/config hashes, no named secret fields,
+rejects unsupported mode, rejects public mode without per-operation consent,
+and accepts public mode only when durable and per-operation consent both exist.
+
+```text
+PASS: Local restore plan unit tests passed.
+```
+
+### Restore Compose/consent non-mutation red
+
+Command: `bash tests/unit/restore_preflight_test.sh`
+
+Result: exit 1 with three intended safety assertion failures. The invalid
+Compose render restore exited 0 instead of 4 and logged `compose down`, four
+`volume rm` calls, restore utility containers, and subsequent `compose up`
+calls. The locally unconsented public archive exited 4 only after logging
+`compose down` and removal of all six local/public volumes. Ephemeral generated
+credential values present in the baseline Docker argument capture are omitted
+from this evidence file.
+
+```text
+FAIL: Restore with invalid Compose render exited 0, expected 4
+FAIL: Restore mutated Docker before rejecting invalid Compose render
+FAIL: Public archive selected destructive Docker targets before local consent
+FAIL: 3 restore preflight safety assertions failed
+```
+
+### Restore Compose/consent non-mutation green
+
+Command: `bash tests/unit/restore_preflight_test.sh`
+
+Result: exit 0. Both failures were rejected with an empty Docker mutation log.
+
+```text
+PASS: Restore preflight rejects unsafe plans with zero Docker mutation.
+```
+
+Compatibility command: `bash tests/unit/restore_test.sh`
+
+Result: exit 0, including valid archive creation, verification, and the normal
+mocked restore path.

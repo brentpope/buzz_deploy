@@ -65,7 +65,11 @@ if [[ "${1:-}" == "volume" ]]; then
     echo "[{\"Name\": \"${vol}\", \"Labels\": {\"com.buzz.volume\": \"${lbl}\"}}]"
     exit 0
   fi
-  if [[ "${cmd}" == "rm" || "${cmd}" == "ls" ]]; then
+  if [[ "${cmd}" == "rm" ]]; then
+    printf 'docker volume rm %s\n' "$*" >> "$(dirname "$0")/mutations"
+    exit 0
+  fi
+  if [[ "${cmd}" == "ls" ]]; then
     exit 0
   fi
   exit 0
@@ -73,6 +77,7 @@ fi
 
 if [[ "${1:-}" == "run" ]]; then
   args="$*"
+  printf 'docker run %s\n' "${args}" >> "$(dirname "$0")/mutations"
   # Extract host_dir mount from args
   host_dir=""
   for arg in "$@"; do
@@ -141,6 +146,9 @@ if [[ "${1:-}" == "compose" ]]; then
     exit 0
   fi
   args="$*"
+  if [[ "${args}" == *"config --quiet"* && -f "$(dirname "$0")/fail-config-quiet" ]]; then
+    exit 42
+  fi
   if [[ "${args}" == *"config --format json"* ]]; then
     cat <<'JSON'
 {
@@ -188,7 +196,11 @@ JSON
     exit 0
   fi
 
-  if [[ "${args}" == *"pull"* || "${args}" == *"stop"* || "${args}" == *"start"* || "${args}" == *"down"* || "${args}" == *"up"* || "${args}" == *"cp"* || "${args}" == *"config"* ]]; then
+  if [[ "${args}" == *"stop"* || "${args}" == *"start"* || "${args}" == *"down"* || "${args}" == *"up"* ]]; then
+    printf 'docker compose %s\n' "${args}" >> "$(dirname "$0")/mutations"
+    exit 0
+  fi
+  if [[ "${args}" == *"pull"* || "${args}" == *"cp"* || "${args}" == *"config"* ]]; then
     exit 0
   fi
   exit 0
