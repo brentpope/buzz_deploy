@@ -14,6 +14,7 @@ source "${SCRIPT_DIR}/utility_runner.sh"
 run_restore() {
   local archive_path=""
   local confirm_project=""
+  local allow_public_exposure=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -21,6 +22,10 @@ run_restore() {
         [[ $# -lt 2 ]] && die 2 "--confirm-project requires a project name value"
         confirm_project="$2"
         shift 2
+        ;;
+      --allow-public-exposure)
+        allow_public_exposure=1
+        shift
         ;;
       *)
         if [[ -z "${archive_path}" ]]; then
@@ -34,7 +39,7 @@ run_restore() {
   done
 
   if [[ -z "${archive_path}" ]]; then
-    die 2 "Usage: ./buzz-deploy restore /path/to/archive.tar.gz --confirm-project ${PROJECT_NAME:-buzz-prod}"
+    die 2 "Usage: ./buzz-deploy restore /path/to/archive.tar.gz --confirm-project ${PROJECT_NAME:-buzz-prod} [--allow-public-exposure]"
   fi
 
   if [[ ! -f "${archive_path}" ]]; then
@@ -60,6 +65,14 @@ run_restore() {
   acquire_op_lock
   verify_provenance_and_locks
 
+  local current_env="${REPO_ROOT}/deploy/compose/.env"
+  if [[ ! -f "${current_env}" || -L "${current_env}" ]]; then
+    die 4 "A valid local deployment configuration is required before restore."
+  fi
+  parse_env_file "${current_env}"
+  validate_env_map
+  local restore_mode="${PARSED_ENV[EXPOSURE_MODE]}"
+
   log_info "Executing complete preflight verification of restore archive ${archive_path}..."
 
   ensure_state_dir
@@ -67,30 +80,37 @@ run_restore() {
   restore_timestamp="$(date +%s%N)"
   RESTORE_TMPDIR="${STATE_DIR}/tmp/restore-stage-${restore_timestamp}"
   RESTORE_PLAN_FILE="${RESTORE_TMPDIR}/restore-plan.json"
+  local archive_evidence_file="${RESTORE_TMPDIR}/archive-evidence.json"
+  local expected_lock_snapshot="${RESTORE_TMPDIR}/expected-lock.json"
   mkdir -p "${RESTORE_TMPDIR}"
   chmod 0700 "${RESTORE_TMPDIR}"
 
   cleanup_preflight_stage() {
     if [[ -n "${RESTORE_TMPDIR:-}" && -d "${RESTORE_TMPDIR}" ]]; then
-      rm -rf "${RESTORE_TMPDIR}" 2>/dev/null || true
+      rm -rf -- "${RESTORE_TMPDIR}"
     fi
   }
 
   local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
+  cp "${lock_file}" "${expected_lock_snapshot}"
+  chmod 0400 "${expected_lock_snapshot}"
 
-  # Detect exposure_mode in staged archive manifest to pass expected_mode to validator
-  local restore_mode
-  restore_mode="$(python3 - "${archive_path}" << 'EOF'
-import tarfile, json, sys
-try:
-    with tarfile.open(sys.argv[1], "r:*") as t:
-        m = t.extractfile("manifest.json")
-        d = json.load(m)
-        print(d.get("exposure_mode", "local"))
-except Exception:
-    print("local")
-EOF
-)"
+  local plan_args=(
+    build
+    --project "${expected_project}"
+    --mode "${restore_mode}"
+    --config "${current_env}"
+    --state-dir "${STATE_DIR}"
+    --expected-lock "${expected_lock_snapshot}"
+    --output "${RESTORE_PLAN_FILE}"
+  )
+  if [[ ${allow_public_exposure} -eq 1 ]]; then
+    plan_args+=(--allow-public-exposure)
+  fi
+  if ! python3 "${SCRIPT_DIR}/restore_plan.py" "${plan_args[@]}"; then
+    cleanup_preflight_stage || die 4 "Restore plan cleanup failed after local plan rejection."
+    die 4 "Local restore plan validation failed. No Docker resources were modified."
+  fi
 
   # FULL PREFLIGHT BARRIER - NO CONTAINER / VOLUME / ENV / STATE MUTATION UNTIL SUCCESS
   if ! python3 "${SCRIPT_DIR}/archive_protocol.py" validate \
@@ -98,37 +118,105 @@ EOF
     --staging-dir "${RESTORE_TMPDIR}" \
     --expected-project "${expected_project}" \
     --expected-mode "${restore_mode}" \
-    --lock-file "${lock_file}" \
-    --output-plan "${RESTORE_PLAN_FILE}"; then
-    cleanup_preflight_stage
+    --lock-file "${expected_lock_snapshot}" \
+    --output-plan "${archive_evidence_file}"; then
+    cleanup_preflight_stage || die 4 "Restore stage cleanup failed after archive rejection."
     die 4 "Restore preflight validation failed for ${archive_path}. No containers, volumes, or state were modified."
   fi
 
-  log_info "Archive preflight validation passed completely. Beginning deployment mutation..."
-
-  # Post-barrier: Write restore journal and backup current .env
-  local journal_file="${STATE_DIR}/restore-in-progress.json"
-  local env_backup_dir="${STATE_DIR}/recovery-env-${restore_timestamp}"
-  mkdir -p "${env_backup_dir}"
-  chmod 0700 "${env_backup_dir}"
-
-  local current_env="${REPO_ROOT}/deploy/compose/.env"
-  if [[ -f "${current_env}" ]]; then
-    cp "${current_env}" "${env_backup_dir}/.env.bak"
-    chmod 0600 "${env_backup_dir}/.env.bak"
+  # Re-run the shell configuration contract on staged input, then render that
+  # exact staged configuration. Both are read-only Docker preflight operations.
+  parse_env_file "${RESTORE_TMPDIR}/payload/config.env"
+  validate_env_map
+  build_compose_args "${restore_mode}" "${RESTORE_TMPDIR}/payload/config.env"
+  local platform
+  platform="$(get_docker_platform)"
+  if ! env -i \
+    PATH="${PATH}" HOME="${HOME:-}" USER="${USER:-}" TMPDIR="${TMPDIR:-/tmp}" TERM="${TERM:-xterm}" \
+    DOCKER_HOST="${DOCKER_HOST:-}" DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
+    DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+    DOCKER_DEFAULT_PLATFORM="${platform}" BUZZ_DOCKER_PLATFORM="${platform}" \
+    docker compose "${COMPOSE_CMD_ARGS[@]}" config --quiet; then
+    cleanup_preflight_stage || die 4 "Restore stage cleanup failed after Compose rejection."
+    die 4 "Staged Compose configuration is invalid. No Docker resources were modified."
   fi
 
-  local journal_content
-  journal_content=$(cat <<EOF
-{
-  "phase": "PRE_MUTATION",
-  "archive_path": "${archive_path}",
-  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "mode": "${restore_mode}"
-}
+  if ! python3 - "${RESTORE_PLAN_FILE}" "${archive_evidence_file}" <<'EOF'
+import json, sys
+with open(sys.argv[1]) as source:
+    local_plan = json.load(source)
+with open(sys.argv[2]) as source:
+    archive = json.load(source)
+if archive["project_name"] != local_plan["project_name"]:
+    raise SystemExit("project mismatch")
+if archive["exposure_mode"] != local_plan["exposure_mode"]:
+    raise SystemExit("mode mismatch")
+if archive["deployment_id"] != local_plan["expected_deployment_id"]:
+    raise SystemExit("deployment mismatch")
+if archive["source_lock_sha256"] != local_plan["expected_lock_sha256"]:
+    raise SystemExit("lock mismatch")
 EOF
-)
-  atomic_write "${journal_file}" "${journal_content}"
+  then
+    cleanup_preflight_stage || die 4 "Restore stage cleanup failed after plan mismatch."
+    die 4 "Archive evidence is incompatible with the local restore plan. No Docker resources were modified."
+  fi
+
+  # The staged archive configuration is compatibility evidence, never the
+  # selected local target configuration.
+  parse_env_file "${current_env}"
+  validate_env_map
+  build_compose_args "${restore_mode}" "${current_env}"
+
+  log_info "Archive preflight validation passed completely. Beginning deployment mutation..."
+
+  # Post-barrier: create a transaction journal. Failures after this boundary
+  # preserve both the staged data and an explicit recovery-required state.
+  local journal_file="${STATE_DIR}/restore-in-progress.json"
+  local restore_mutation_started=0
+  local restore_complete=0
+
+  write_restore_journal() {
+    local phase="$1"
+    local journal_content
+    journal_content="$(python3 - "${phase}" "${archive_path}" "${restore_mode}" "${RESTORE_PLAN_FILE}" <<'EOF'
+import datetime, json, sys
+with open(sys.argv[4]) as source:
+    plan = json.load(source)
+print(json.dumps({
+    "schema": "buzz-deploy-restore-transaction/v1",
+    "phase": sys.argv[1],
+    "archive_path": sys.argv[2],
+    "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "project_name": plan["project_name"],
+    "exposure_mode": sys.argv[3],
+    "expected_deployment_id": plan["expected_deployment_id"],
+}, sort_keys=True))
+EOF
+)" || return 1
+    atomic_write "${journal_file}" "${journal_content}"
+  }
+
+  restore_transaction_exit() {
+    local original_status=$?
+    local trap_status=0
+    trap - EXIT
+    if [[ ${restore_mutation_started:-0} -eq 1 && ${restore_complete:-0} -eq 0 ]]; then
+      if ! write_restore_journal "RECOVERY_REQUIRED"; then
+        log_err "CRITICAL: Failed to record restore recovery-required state."
+        trap_status=4
+      fi
+      log_err "Restore mutation did not complete; journal and staging data were preserved for recovery."
+    fi
+    if [[ ${original_status} -ne 0 ]]; then
+      exit "${original_status}"
+    fi
+    exit "${trap_status}"
+  }
+  trap restore_transaction_exit EXIT
+
+  write_restore_journal "PRE_MUTATION" || die 4 "Failed to create restore transaction journal."
+  restore_mutation_started=1
+  write_restore_journal "MUTATION" || die 4 "Failed to enter restore mutation state."
 
   # Step 2: Stop and remove current project containers (preserve volumes initially)
   log_info "Stopping and removing existing project containers..."
@@ -136,43 +224,33 @@ EOF
     parse_env_file "${current_env}"
     local old_mode="${PARSED_ENV[EXPOSURE_MODE]:-local}"
     build_compose_args "${old_mode}" "${current_env}"
-    run_docker_compose down --remove-orphans 2>/dev/null || true
+    run_docker_compose down --remove-orphans || die 4 "Failed to stop the locally planned project before restore."
   fi
 
   # Step 3: Remove planned managed volumes
   log_info "Removing managed target store volumes..."
-  local target_vols=("buzz-postgres-data" "buzz-redis-data" "buzz-minio-data" "buzz-git-data")
-  if [[ "${restore_mode}" == "public-tls" ]]; then
-    target_vols+=("buzz-caddy-data" "buzz-caddy-config")
-  fi
+  local -a target_vols=()
+  mapfile -t target_vols < <(python3 - "${RESTORE_PLAN_FILE}" <<'EOF'
+import json, sys
+with open(sys.argv[1]) as source:
+    plan = json.load(source)
+for volume in plan["volumes_to_recreate"]:
+    print(volume)
+EOF
+)
 
-  for vk in "${target_vols[@]}"; do
-    local phys_vol="${expected_project}_${vk}"
+  local phys_vol
+  for phys_vol in "${target_vols[@]}"; do
     if docker volume inspect "${phys_vol}" >/dev/null 2>&1; then
-      docker volume rm "${phys_vol}" 2>/dev/null || die 4 "Failed to remove managed volume ${phys_vol}."
+      docker volume rm "${phys_vol}" || die 4 "Failed to remove managed volume ${phys_vol}."
     fi
   done
 
-  # Step 4: Install staged .env
-  log_info "Installing staged environment configuration..."
-  cp "${RESTORE_TMPDIR}/payload/config.env" "${current_env}"
-  chmod 0600 "${current_env}"
-
+  # Step 4: Reassert the locally selected configuration. Archive configuration
+  # is never installed or used to choose the destructive target topology.
   parse_env_file "${current_env}"
   validate_env_map
   build_compose_args "${restore_mode}" "${current_env}"
-
-  # Update journal phase
-  journal_content=$(cat <<EOF
-{
-  "phase": "VOLUMES_RECREATED",
-  "archive_path": "${archive_path}",
-  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "mode": "${restore_mode}"
-}
-EOF
-)
-  atomic_write "${journal_file}" "${journal_content}"
 
   # Step 5: Create target topology (creates Compose volumes with correct labels)
   log_info "Creating target Compose topology..."
@@ -257,6 +335,8 @@ EOF
 
   rm -rf "${RESTORE_TMPDIR}/minio_extracted"
 
+  write_restore_journal "RECOVERY" || die 4 "Failed to enter restore recovery validation state."
+
   # Step 9: Start complete stack & check health
   log_info "Starting full application stack..."
   if ! run_docker_compose up -d --wait; then
@@ -270,13 +350,15 @@ EOF
   fi
 
   # Step 11: Update active provenance lock and clear journals
-  local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
-  cp "${lock_file}" "${STATE_DIR}/active-lock.json"
-  chmod 0600 "${STATE_DIR}/active-lock.json"
+  local active_lock_content
+  active_lock_content="$(cat "${expected_lock_snapshot}")"
+  atomic_write "${STATE_DIR}/active-lock.json" "${active_lock_content}"
 
-  rm -f "${journal_file}"
-  rm -rf "${env_backup_dir}"
-  cleanup_preflight_stage
+  write_restore_journal "COMPLETE" || die 4 "Failed to record completed restore state."
+  mv -f "${journal_file}" "${STATE_DIR}/last-restore.json"
+  restore_complete=1
+  cleanup_preflight_stage || die 4 "Restore completed but transaction staging cleanup failed."
+  trap - EXIT
 
   log_info "Full store restore and readiness validation completed successfully."
   release_op_lock

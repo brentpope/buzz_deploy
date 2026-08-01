@@ -171,3 +171,17 @@ Compatibility command: `bash tests/unit/restore_test.sh`
 
 Result: exit 0, including valid archive creation, verification, and the normal
 mocked restore path.
+
+Phase-focused regression commands after adding explicit transaction states:
+
+```text
+bash tests/unit/archive_protocol_test.sh
+bash tests/unit/restore_plan_test.sh
+bash tests/unit/restore_preflight_test.sh
+bash tests/unit/restore_test.sh
+bash tests/unit/backup_test.sh
+```
+
+Result: all exited 0. The restore transaction now records `PRE_MUTATION`,
+`MUTATION`, `RECOVERY`, and `COMPLETE`; incomplete post-barrier exits preserve a
+`RECOVERY_REQUIRED` journal and staging data.

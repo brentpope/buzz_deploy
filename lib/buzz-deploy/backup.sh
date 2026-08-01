@@ -321,7 +321,7 @@ EOF
 )"
 
   # Create manifest.json with exact sha256 and size_bytes for all components
-  python3 - "${stage_dir}" "${PROJECT_NAME:-buzz-prod}" "${mode}" "${current_commit}" "${lock_sha}" << 'EOF'
+  python3 - "${stage_dir}" "${PROJECT_NAME:-buzz-prod}" "${mode}" "${current_commit}" "${lock_sha}" "${s3_bucket}" << 'EOF'
 import os, json, hashlib, sys
 
 stage_dir = sys.argv[1]
@@ -329,6 +329,7 @@ proj = sys.argv[2]
 mode = sys.argv[3]
 commit = sys.argv[4]
 lock_sha = sys.argv[5]
+bucket = sys.argv[6]
 
 lock_path = os.path.join(stage_dir, "metadata/source-lock.json")
 with open(lock_path) as f:
@@ -354,14 +355,27 @@ if mode == "public-tls":
     ])
 
 components_map = {}
+media_types = {
+    "metadata/source-lock.json": "application/json",
+    "metadata/minio-inventory.json": "application/json",
+    "metadata/git-inventory.json": "application/json",
+    "payload/config.env": "text/plain",
+    "payload/postgresql.dump": "application/vnd.postgresql.custom",
+    "payload/redis.rdb": "application/x-redis-rdb",
+    "payload/minio.objects.tar": "application/x-tar",
+    "payload/git.volume.tar": "application/x-tar",
+    "metadata/caddy-data-inventory.json": "application/json",
+    "metadata/caddy-config-inventory.json": "application/json",
+    "payload/caddy-data.volume.tar": "application/x-tar",
+    "payload/caddy-config.volume.tar": "application/x-tar"
+}
 for rel in rel_components:
     full_p = os.path.join(stage_dir, rel)
     sz = os.path.getsize(full_p)
     with open(full_p, "rb") as fp:
         h = hashlib.sha256(fp.read()).hexdigest()
-    mtype = "application/json" if rel.endswith(".json") else "application/octet-stream"
     components_map[rel] = {
-        "media_type": mtype,
+        "media_type": media_types[rel],
         "size_bytes": sz,
         "sha256": h
     }
@@ -373,6 +387,7 @@ manifest = {
     "wrapper_version": "1.0.0",
     "project_name": proj,
     "exposure_mode": mode,
+    "deployment_id": "sha256:" + lock_sha,
     "upstream_commit": commit,
     "source_lock_sha256": lock_sha,
     "images": {k: v.get("runtime") for k, v in lock_data.get("images", {}).items()},
@@ -380,7 +395,7 @@ manifest = {
     "stores": {
         "postgresql": {"db": "buzz", "user": "buzz", "major_version": 17, "dump_kind": "custom"},
         "redis": {"major_version": 7, "format": "rdb"},
-        "minio": {"volume_format_version": 1},
+        "minio": {"volume_format_version": 1, "bucket": bucket},
         "git": {"volume_format_version": 1}
     },
     "components": components_map
