@@ -264,34 +264,24 @@ EOF
 
   # Step 6: Import Git, Redis, and Caddy payloads into stopped volumes using utility runner
   log_info "Restoring Git repository storage data..."
-  run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-git-data" "git" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" sh -c "
-    cd /target/volume && tar -xf /target_host/git.volume.tar
-  " || die 4 "Failed to restore Git payload."
+  run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-git-data" "git" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" restore-git \
+    || die 4 "Failed to restore Git payload."
 
   log_info "Restoring Redis RDB snapshot..."
   # The digest-pinned Redis 7 image runs as UID 999/GID 1000 and prioritizes
   # its multipart AOF when append-only mode is enabled. Install the RDB as both
   # the conventional snapshot and the AOF base with least-privilege modes.
-  run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-redis-data" "redis" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" sh -c "
-    rm -rf /target/volume/* &&
-    install -o 999 -g 1000 -m 0640 /target_host/redis.rdb /target/volume/dump.rdb &&
-    install -d -o 999 -g 1000 -m 0750 /target/volume/appendonlydir &&
-    install -o 999 -g 1000 -m 0640 /target_host/redis.rdb /target/volume/appendonlydir/appendonly.aof.1.base.rdb &&
-    printf '%s\n' 'file appendonly.aof.1.base.rdb seq 1 type b' > /target/volume/appendonlydir/appendonly.aof.manifest &&
-    chown 999:1000 /target/volume/appendonlydir/appendonly.aof.manifest &&
-    chmod 0640 /target/volume/appendonlydir/appendonly.aof.manifest
-  " || die 4 "Failed to restore Redis payload."
+  run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-redis-data" "redis" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" restore-redis \
+    || die 4 "Failed to restore Redis payload."
 
   if [[ "${restore_mode}" == "public-tls" ]]; then
     log_info "Restoring Caddy TLS data..."
-    run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-caddy-data" "caddy-data" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" sh -c "
-      cd /target/volume && tar -xf /target_host/caddy-data.volume.tar
-    " || die 4 "Failed to restore Caddy data payload."
+    run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-caddy-data" "caddy-data" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" restore-caddy-data \
+      || die 4 "Failed to restore Caddy data payload."
 
     log_info "Restoring Caddy config..."
-    run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-caddy-config" "caddy-config" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" sh -c "
-      cd /target/volume && tar -xf /target_host/caddy-config.volume.tar
-    " || die 4 "Failed to restore Caddy config payload."
+    run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-caddy-config" "caddy-config" "rw" "${RESTORE_TMPDIR}/payload" "ro" "/target_host" restore-caddy-config \
+      || die 4 "Failed to restore Caddy config payload."
   fi
 
   # Step 7: Initialize and restore PostgreSQL
@@ -322,20 +312,13 @@ EOF
     die 4 "Failed to start MinIO service."
   fi
 
-  local s3_key="${PARSED_ENV[BUZZ_S3_ACCESS_KEY]}"
-  local s3_sec="${PARSED_ENV[BUZZ_S3_SECRET_KEY]}"
-  local s3_bucket="${PARSED_ENV[BUZZ_S3_BUCKET]:-buzz-media}"
-
   log_info "Restoring MinIO objects..."
   mkdir -p "${RESTORE_TMPDIR}/minio_extracted"
-  run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-postgres-data" "postgres" "ro" "${RESTORE_TMPDIR}" "rw" "/target_host" sh -c "
-    cd /target_host/minio_extracted && tar -xf /target_host/payload/minio.objects.tar
-  " || die 4 "Failed to unpack minio.objects.tar."
+  run_filesystem_utility "${restore_mode}" "${current_env}" "buzz-postgres-data" "postgres" "ro" "${RESTORE_TMPDIR}" "rw" "/target_host" extract-minio \
+    || die 4 "Failed to unpack minio.objects.tar."
 
-  run_minio_utility "${restore_mode}" "${current_env}" "${RESTORE_TMPDIR}/minio_extracted" sh -c "
-    mc alias set myminio http://minio:9000 '${s3_key}' '${s3_sec}' >/dev/null &&
-    mc mirror /staging/ myminio/'${s3_bucket}'
-  " || die 4 "Failed to mirror objects to MinIO."
+  run_minio_utility "${restore_mode}" "${current_env}" "${RESTORE_TMPDIR}/minio_extracted" minio-restore \
+    || die 4 "Failed to mirror objects to MinIO."
 
   rm -rf "${RESTORE_TMPDIR}/minio_extracted"
 

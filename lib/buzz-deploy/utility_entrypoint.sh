@@ -1,0 +1,83 @@
+#!/bin/sh
+# Fixed command surface for digest-pinned one-off utility containers.
+
+set -eu
+
+operation="${1:-}"
+
+case "${operation}" in
+  backup-redis)
+    cp /target/volume/dump.rdb /target_host/redis.rdb
+    chmod 0644 /target_host/redis.rdb
+    ;;
+  backup-minio-tar)
+    cd /target_host/minio_raw
+    tar -cf /target_host/payload/minio.objects.tar .
+    chmod 0644 /target_host/payload/minio.objects.tar
+    ;;
+  backup-git)
+    cd /target/volume
+    tar -cf /target_host/git.volume.tar .
+    chmod 0644 /target_host/git.volume.tar
+    ;;
+  backup-caddy-data)
+    cd /target/volume
+    tar -cf /target_host/caddy-data.volume.tar .
+    chmod 0644 /target_host/caddy-data.volume.tar
+    ;;
+  backup-caddy-config)
+    cd /target/volume
+    tar -cf /target_host/caddy-config.volume.tar .
+    chmod 0644 /target_host/caddy-config.volume.tar
+    ;;
+  restore-git)
+    cd /target/volume
+    tar -xf /target_host/git.volume.tar
+    ;;
+  restore-redis)
+    rm -rf -- /target/volume/* /target/volume/.[!.]* /target/volume/..?*
+    install -o 999 -g 1000 -m 0640 /target_host/redis.rdb /target/volume/dump.rdb
+    install -d -o 999 -g 1000 -m 0750 /target/volume/appendonlydir
+    install -o 999 -g 1000 -m 0640 /target_host/redis.rdb /target/volume/appendonlydir/appendonly.aof.1.base.rdb
+    printf '%s\n' 'file appendonly.aof.1.base.rdb seq 1 type b' > /target/volume/appendonlydir/appendonly.aof.manifest
+    chown 999:1000 /target/volume/appendonlydir/appendonly.aof.manifest
+    chmod 0640 /target/volume/appendonlydir/appendonly.aof.manifest
+    ;;
+  restore-caddy-data)
+    cd /target/volume
+    tar -xf /target_host/caddy-data.volume.tar
+    ;;
+  restore-caddy-config)
+    cd /target/volume
+    tar -xf /target_host/caddy-config.volume.tar
+    ;;
+  extract-minio)
+    cd /target_host/minio_extracted
+    tar -xf /target_host/payload/minio.objects.tar
+    ;;
+  minio-backup|minio-restore)
+    credential_file=/run/buzz-credentials/minio
+    if [ ! -f "${credential_file}" ]; then
+      echo "MinIO credential file is unavailable" >&2
+      exit 64
+    fi
+    access_key="$(sed -n '1p' "${credential_file}")"
+    secret_key="$(sed -n '2p' "${credential_file}")"
+    bucket="$(sed -n '3p' "${credential_file}")"
+    if [ -z "${access_key}" ] || [ -z "${secret_key}" ] || [ -z "${bucket}" ]; then
+      echo "MinIO credential file is incomplete" >&2
+      exit 64
+    fi
+    export MC_CONFIG_DIR=/mc-config
+    mc alias set myminio http://minio:9000 "${access_key}" "${secret_key}" >/dev/null
+    if [ "${operation}" = "minio-backup" ]; then
+      mc mirror "myminio/${bucket}" /staging/
+    else
+      mc mirror /staging/ "myminio/${bucket}"
+    fi
+    ;;
+  *)
+    echo "Unsupported utility operation" >&2
+    exit 64
+    ;;
+esac

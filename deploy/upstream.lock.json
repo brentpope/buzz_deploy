@@ -69,19 +69,28 @@
         "sh",
         "tar",
         "sha256sum",
-        "mkdir",
-        "cp",
-        "rm",
-        "preserve_ownership_mode"
-      ]
+                "mkdir",
+                "cp",
+                "rm",
+                "install",
+                "chown",
+                "chmod",
+                "preserve_ownership_mode"
+            ]
     },
     "minio_client": {
       "source": "minio/mc:RELEASE.2025-08-13T08-35-41Z",
       "runtime": "minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727",
-      "platforms": [
-        "linux/amd64",
-        "linux/arm64"
-      ]
+            "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+            ],
+            "capability_version": 1,
+            "capabilities": [
+                "sh",
+                "sed",
+                "mc"
+            ]
     }
   },
   "files": [

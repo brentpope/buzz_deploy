@@ -280,18 +280,30 @@ for svc, details in images.items():
     platforms = details.get("platforms", [])
     if not source or not runtime or not re.search(r"@sha256:[0-9a-f]{64}$", runtime):
         sys.exit(4)
-    if "linux/amd64" not in platforms or "linux/arm64" not in platforms:
+    if not isinstance(platforms, list) or len(platforms) != 2 or set(platforms) != {"linux/amd64", "linux/arm64"}:
         sys.exit(4)
 
 utilities = lock.get("utilities", {})
-if "filesystem" not in utilities or "minio_client" not in utilities:
+if set(utilities) != {"filesystem", "minio_client"}:
     sys.exit(4)
 for ut_name, details in utilities.items():
     runtime = details.get("runtime", "")
     platforms = details.get("platforms", [])
     if not runtime or not re.search(r"@sha256:[0-9a-f]{64}$", runtime):
         sys.exit(4)
-    if "linux/amd64" not in platforms or "linux/arm64" not in platforms:
+    if not isinstance(platforms, list) or len(platforms) != 2 or set(platforms) != {"linux/amd64", "linux/arm64"}:
+        sys.exit(4)
+
+expected_capabilities = {
+    "filesystem": {"sh", "tar", "sha256sum", "mkdir", "cp", "rm", "install", "chown", "chmod", "preserve_ownership_mode"},
+    "minio_client": {"sh", "sed", "mc"},
+}
+for ut_name, expected in expected_capabilities.items():
+    details = utilities[ut_name]
+    capabilities = details.get("capabilities")
+    if details.get("capability_version") != 1:
+        sys.exit(4)
+    if not isinstance(capabilities, list) or len(capabilities) != len(expected) or set(capabilities) != expected:
         sys.exit(4)
 
 def parse_simple_yaml(path):

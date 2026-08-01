@@ -30,9 +30,10 @@ EXPECTED_FILES = {
     "deploy/compose/run.upstream.sh",
 }
 FILESYSTEM_CAPABILITIES = {
-    "sh", "tar", "sha256sum", "mkdir", "cp", "rm",
+    "sh", "tar", "sha256sum", "mkdir", "cp", "rm", "install", "chown", "chmod",
     "preserve_ownership_mode",
 }
+MINIO_CLIENT_CAPABILITIES = {"sh", "sed", "mc"}
 
 LOCAL_REQUIRED_MEMBERS = {
     "manifest.json",
@@ -150,8 +151,7 @@ def validate_lock_schema(lock):
     require_exact_keys(lock["utilities"], EXPECTED_UTILITIES, "source lock utilities")
     for name, details in lock["utilities"].items():
         expected_keys = {"source", "runtime", "platforms"}
-        if name == "filesystem":
-            expected_keys.update({"capability_version", "capabilities"})
+        expected_keys.update({"capability_version", "capabilities"})
         require_exact_keys(details, expected_keys, f"source lock utility {name}")
         if not isinstance(details["runtime"], str) or not re.search(r"@sha256:[0-9a-f]{64}$", details["runtime"]):
             raise ValueError(f"Source lock utility {name} runtime is not digest pinned")
@@ -162,6 +162,11 @@ def validate_lock_schema(lock):
         raise ValueError("Filesystem utility capability_version must be exactly 1")
     if not isinstance(fs_utility["capabilities"], list) or set(fs_utility["capabilities"]) != FILESYSTEM_CAPABILITIES or len(fs_utility["capabilities"]) != len(FILESYSTEM_CAPABILITIES):
         raise ValueError("Filesystem utility capability membership is invalid")
+    minio_utility = lock["utilities"]["minio_client"]
+    if minio_utility["capability_version"] != 1:
+        raise ValueError("MinIO client capability_version must be exactly 1")
+    if not isinstance(minio_utility["capabilities"], list) or set(minio_utility["capabilities"]) != MINIO_CLIENT_CAPABILITIES or len(minio_utility["capabilities"]) != len(MINIO_CLIENT_CAPABILITIES):
+        raise ValueError("MinIO client capability membership is invalid")
 
     if not isinstance(lock["files"], list) or len(lock["files"]) != len(EXPECTED_FILES):
         raise ValueError("Source lock files membership is invalid")

@@ -86,14 +86,14 @@ if [[ "${1:-}" == "run" ]]; then
     fi
   done
 
-  if [[ "${args}" == *"cp /target/volume/dump.rdb"* ]]; then
+  if [[ "${args}" == *"backup-redis"* ]]; then
     if [[ -n "${host_dir}" ]]; then
       mkdir -p "${host_dir}"
       printf "REDIS" > "${host_dir}/redis.rdb"
     fi
     exit 0
   fi
-  if [[ "${args}" == *"minio.objects.tar"* ]]; then
+  if [[ "${args}" == *"backup-minio-tar"* ]]; then
     if [[ -n "${host_dir}" ]]; then
       mkdir -p "${host_dir}/payload"
       EMPTY_DIR="$(mktemp -d)"
@@ -102,7 +102,7 @@ if [[ "${1:-}" == "run" ]]; then
     fi
     exit 0
   fi
-  if [[ "${args}" == *"git.volume.tar"* ]]; then
+  if [[ "${args}" == *"backup-git"* ]]; then
     if [[ -n "${host_dir}" ]]; then
       mkdir -p "${host_dir}"
       EMPTY_DIR="$(mktemp -d)"
@@ -111,7 +111,7 @@ if [[ "${1:-}" == "run" ]]; then
     fi
     exit 0
   fi
-  if [[ "${args}" == *"caddy-data.volume.tar"* ]]; then
+  if [[ "${args}" == *"backup-caddy-data"* ]]; then
     if [[ -n "${host_dir}" ]]; then
       mkdir -p "${host_dir}"
       EMPTY_DIR="$(mktemp -d)"
@@ -120,7 +120,7 @@ if [[ "${1:-}" == "run" ]]; then
     fi
     exit 0
   fi
-  if [[ "${args}" == *"caddy-config.volume.tar"* ]]; then
+  if [[ "${args}" == *"backup-caddy-config"* ]]; then
     if [[ -n "${host_dir}" ]]; then
       mkdir -p "${host_dir}"
       EMPTY_DIR="$(mktemp -d)"
@@ -129,7 +129,7 @@ if [[ "${1:-}" == "run" ]]; then
     fi
     exit 0
   fi
-  if [[ "${args}" == *"mc mirror"* ]]; then
+  if [[ "${args}" == *"minio-backup"* || "${args}" == *"minio-restore"* ]]; then
     exit 0
   fi
   exit 0

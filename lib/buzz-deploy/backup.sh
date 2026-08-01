@@ -223,9 +223,8 @@ run_backup_create() {
     die 4 "Redis SAVE command failed"
   fi
 
-  run_filesystem_utility "${mode}" "${env_file}" "buzz-redis-data" "redis" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
-    cp /target/volume/dump.rdb /target_host/redis.rdb && chmod 0644 /target_host/redis.rdb
-  " || die 4 "Failed to copy dump.rdb from Redis volume."
+  run_filesystem_utility "${mode}" "${env_file}" "buzz-redis-data" "redis" "ro" "${stage_dir}/payload" "rw" "/target_host" backup-redis \
+    || die 4 "Failed to copy dump.rdb from Redis volume."
 
   if [[ ! -s "${stage_dir}/payload/redis.rdb" ]]; then
     die 4 "Redis RDB export produced empty file"
@@ -233,14 +232,10 @@ run_backup_create() {
 
   # Export 3: MinIO objects via MinIO client over network
   log_info "Exporting MinIO media objects..."
-  local s3_key="${PARSED_ENV[BUZZ_S3_ACCESS_KEY]}"
-  local s3_sec="${PARSED_ENV[BUZZ_S3_SECRET_KEY]}"
   local s3_bucket="${PARSED_ENV[BUZZ_S3_BUCKET]:-buzz-media}"
 
-  run_minio_utility "${mode}" "${env_file}" "${stage_dir}/minio_raw" sh -c "
-    mc alias set myminio http://minio:9000 '${s3_key}' '${s3_sec}' >/dev/null &&
-    mc mirror myminio/'${s3_bucket}' /staging/
-  " || die 4 "MinIO mc mirror failed."
+  run_minio_utility "${mode}" "${env_file}" "${stage_dir}/minio_raw" minio-backup \
+    || die 4 "MinIO mc mirror failed."
 
   # Generate minio-inventory.json and minio.objects.tar
   python3 - "${stage_dir}/minio_raw" "${stage_dir}/metadata/minio-inventory.json" "${s3_bucket}" << 'EOF'
@@ -276,17 +271,15 @@ with open(inv_path, "w") as fp:
     json.dump(inv, fp, indent=2)
 EOF
 
-  run_filesystem_utility "${mode}" "${env_file}" "buzz-minio-data" "minio" "ro" "${stage_dir}" "rw" "/target_host" sh -c "
-    cd /target_host/minio_raw && tar -cf /target_host/payload/minio.objects.tar . && chmod 0644 /target_host/payload/minio.objects.tar
-  " || die 4 "Failed to create minio.objects.tar."
+  run_filesystem_utility "${mode}" "${env_file}" "buzz-minio-data" "minio" "ro" "${stage_dir}" "rw" "/target_host" backup-minio-tar \
+    || die 4 "Failed to create minio.objects.tar."
 
   rm -rf "${stage_dir}/minio_raw"
 
   # Export 4: Git repository storage data
   log_info "Exporting Git repository storage data..."
-  run_filesystem_utility "${mode}" "${env_file}" "buzz-git-data" "git" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
-    cd /target/volume && tar -cf /target_host/git.volume.tar . && chmod 0644 /target_host/git.volume.tar
-  " || die 4 "Git data export failed."
+  run_filesystem_utility "${mode}" "${env_file}" "buzz-git-data" "git" "ro" "${stage_dir}/payload" "rw" "/target_host" backup-git \
+    || die 4 "Git data export failed."
 
   # Generate git-inventory.json
   python3 - "${stage_dir}/payload/git.volume.tar" "${stage_dir}/metadata/git-inventory.json" << 'EOF'
@@ -316,13 +309,11 @@ EOF
   # Export 5 & 6: Caddy data and config volumes (public-tls mode only)
   if [[ "${mode}" == "public-tls" ]]; then
     log_info "Exporting Caddy TLS state and config data..."
-    run_filesystem_utility "${mode}" "${env_file}" "buzz-caddy-data" "caddy-data" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
-      cd /target/volume && tar -cf /target_host/caddy-data.volume.tar .
-    " || die 4 "Caddy data volume export failed."
+    run_filesystem_utility "${mode}" "${env_file}" "buzz-caddy-data" "caddy-data" "ro" "${stage_dir}/payload" "rw" "/target_host" backup-caddy-data \
+      || die 4 "Caddy data volume export failed."
 
-    run_filesystem_utility "${mode}" "${env_file}" "buzz-caddy-config" "caddy-config" "ro" "${stage_dir}/payload" "rw" "/target_host" sh -c "
-      cd /target/volume && tar -cf /target_host/caddy-config.volume.tar .
-    " || die 4 "Caddy config volume export failed."
+    run_filesystem_utility "${mode}" "${env_file}" "buzz-caddy-config" "caddy-config" "ro" "${stage_dir}/payload" "rw" "/target_host" backup-caddy-config \
+      || die 4 "Caddy config volume export failed."
 
     # Inventories for caddy
     cat <<EOF > "${stage_dir}/metadata/caddy-data-inventory.json"
