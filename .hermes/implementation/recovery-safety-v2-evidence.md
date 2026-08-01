@@ -636,3 +636,124 @@ buzz-test-debug_buzz-redis-data buzz-test-debug
 ```
 
 No `buzz-prod` resource existed.
+
+### MinIO child-process argv red
+
+Command: `bash tests/unit/utility_runner_test.sh`
+
+Result: exit 1. A final security audit detected that the fixed shell entrypoint
+still invoked `mc alias set` with credentials as child-process arguments:
+
+```text
+FAIL: MinIO entrypoint passes credentials through a child process argument vector
+```
+
+### Disposable helper / aggregate CI prerequisite red
+
+Command: `bash tests/unit/docker_test_boundary_test.sh`
+
+Result: exit 1. The independent test-truth review found native integration
+helper containers outside the exact disposable-project label boundary; after
+that is corrected, the same focused test also checks that an aggregate CI job
+which includes the arm64 runtime proof installs QEMU first.
+
+```text
+FAIL: tests/integration/backup_restore_test.sh launches an unlabeled raw Docker helper container.
+```
+
+### MinIO child-process argv focused green
+
+Commands:
+
+```text
+sh -n lib/buzz-deploy/utility_entrypoint.sh && bash tests/unit/utility_runner_test.sh
+bash tests/integration/backup_restore_test.sh
+```
+
+Results: both exit 0. The unit contract rejects `mc alias set`; the real
+backup/restore drill observed a fixed `mc mirror` init argv, checked Docker
+metadata and `/proc/<pid>/cmdline` for the fixture secret, and completed the
+four-store destructive restore.
+
+```text
+PASS: Utility runner enforces fixed-operation, secret-safe container metadata and transaction-scoped credentials.
+PASS: Disposable Docker Integration Backup & Destructive Restore verified with zero resource leaks.
+```
+
+### Disposable helper / aggregate CI prerequisite focused green
+
+Command: `bash tests/unit/docker_test_boundary_test.sh`
+
+Result: exit 0 after routing every filesystem helper container through a
+shared exact-project-labeled runner and declaring QEMU setup in the aggregate
+CI job.
+
+```text
+PASS: Docker helper containers and aggregate CI use explicit isolation prerequisites.
+```
+
+### Compose-secret argv / credential cleanup red
+
+Command: `bash tests/unit/utility_runner_test.sh`
+
+Result: exit 1. The review found that fully interpolated Compose JSON was
+passed to Python in host argv and that the credential lifecycle lacked an
+always-run cleanup trap.
+
+```text
+FAIL: Interpolated Compose JSON, including secrets, is passed through Python argv
+```
+
+### Local RestorePlan compatibility / Compose barrier red
+
+Command: `bash tests/unit/restore_plan_test.sh`
+
+Result: exit 1. A same-lock/mode archive compatibility path had no enforced
+comparison to the local plan's store parameters, and only the archive evidence
+configuration was rendered before the mutation barrier.
+
+```text
+FAIL: Restore does not render both archive evidence and local target Compose before mutation
+```
+
+### Compose-secret argv / credential cleanup focused green
+
+Command: `bash -n lib/buzz-deploy/utility_runner.sh && bash tests/unit/utility_runner_test.sh`
+
+Result: exit 0. Compose JSON now streams only through stdin, Python argv contains
+only non-secret resource selectors, and the transaction-scoped credential
+directory is owned by an EXIT/INT/TERM cleanup trap.
+
+```text
+PASS: Utility runner unit tests passed.
+```
+
+### Local RestorePlan compatibility / Compose barrier focused green
+
+Commands:
+
+```text
+bash tests/unit/restore_plan_test.sh
+bash tests/unit/restore_test.sh
+```
+
+Results: both exit 0. Archive stores must exactly match local plan stores, the
+local config hash must remain unchanged, and both archive-evidence and actual
+local-target Compose renders succeed before mutation.
+
+```text
+PASS: Local restore plan unit tests passed.
+PASS: Restore module unit tests verified.
+```
+
+### Post-review checkpoint static green
+
+Command: `./tests/run-static.sh`
+
+Result: exit 0 after the local-plan, secret transport, helper-label, and CI
+prerequisite corrections. Bash syntax, contracts, all unit tests, and static
+doctor passed. ShellCheck was unavailable locally and is not claimed.
+
+```text
+PASS: All static tests passed successfully!
+```

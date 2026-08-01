@@ -90,6 +90,23 @@ if find "${RUNNER_REPO}/.buzz-deploy/tmp" -maxdepth 2 -name minio -print -quit |
   exit 1
 fi
 
+if grep -Eq 'mc[[:space:]]+alias[[:space:]]+set' "${RUNNER_REPO}/lib/buzz-deploy/utility_entrypoint.sh"; then
+  echo "FAIL: MinIO entrypoint passes credentials through a child process argument vector" >&2
+  exit 1
+fi
+
+if grep -Eq 'python3[[:space:]]+-[[:space:]]+"\$\{config_json\}"' \
+  "${RUNNER_REPO}/lib/buzz-deploy/utility_runner.sh"; then
+  echo "FAIL: Interpolated Compose JSON, including secrets, is passed through Python argv" >&2
+  exit 1
+fi
+
+if ! grep -Eq 'trap[[:space:]]+[^#]*(EXIT|RETURN)' \
+  "${RUNNER_REPO}/lib/buzz-deploy/utility_runner.sh"; then
+  echo "FAIL: MinIO credential lifecycle has no always-run cleanup trap" >&2
+  exit 1
+fi
+
 set +e
 (
   PATH="${RUNNER_BIN}:${PATH}" BUZZ_TEST_MODE=1 BUZZ_PROJECT_NAME=buzz-disp-unit \

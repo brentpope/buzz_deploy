@@ -71,7 +71,7 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   rm -rf "${STAGING_TMP}"
 
   # Git sentinel (bare repository created in buzz-git-data volume)
-  docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --network none -v "${GIT_VOL}:/target/volume:rw" "${FS_IMG}" sh -c "
+  run_test_filesystem_container "${NATIVE_PLATFORM}" "${DISPOSABLE_PROJECT}" "${GIT_VOL}" rw "${FS_IMG}" sh -c "
     mkdir -p /target/volume/test_repo.git &&
     echo 'git_sentinel_ref_666' > /target/volume/test_repo.git/sentinel_ref
   "
@@ -237,7 +237,7 @@ EOF
     value="$(tr -d '\r\n' < "${check_dir}/sentinel.txt")"
     rm -rf -- "${check_dir}"
     [[ "${value}" == "minio_sentinel_data_777" ]] || die 4 "${context}: MinIO sentinel changed."
-    value="$(docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --cap-drop ALL --network none -v "${GIT_VOL}:/target/volume:ro" "${FS_IMG}" cat /target/volume/test_repo.git/sentinel_ref | tr -d '\r\n')"
+    value="$(run_test_filesystem_container "${NATIVE_PLATFORM}" "${DISPOSABLE_PROJECT}" "${GIT_VOL}" ro "${FS_IMG}" cat /target/volume/test_repo.git/sentinel_ref | tr -d '\r\n')"
     [[ "${value}" == "git_sentinel_ref_666" ]] || die 4 "${context}: Git sentinel changed."
   }
 
@@ -264,7 +264,7 @@ EOF
   docker compose -p "${DISPOSABLE_PROJECT}" exec -T postgres psql -U buzz -d buzz -c "DROP TABLE sentinel_tb;"
   docker compose -p "${DISPOSABLE_PROJECT}" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli FLUSHALL' >/dev/null
 
-  docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --network none -v "${GIT_VOL}:/target/volume:rw" "${FS_IMG}" sh -c "
+  run_test_filesystem_container "${NATIVE_PLATFORM}" "${DISPOSABLE_PROJECT}" "${GIT_VOL}" rw "${FS_IMG}" sh -c "
     rm -rf /target/volume/*
   "
 
@@ -301,7 +301,7 @@ EOF
   fi
 
   # Git check
-  GIT_REST="$(docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --cap-drop ALL --network none -v "${GIT_VOL}:/target/volume:ro" "${FS_IMG}" cat /target/volume/test_repo.git/sentinel_ref | tr -d '\r\n')"
+  GIT_REST="$(run_test_filesystem_container "${NATIVE_PLATFORM}" "${DISPOSABLE_PROJECT}" "${GIT_VOL}" ro "${FS_IMG}" cat /target/volume/test_repo.git/sentinel_ref | tr -d '\r\n')"
   if [[ "${GIT_REST}" != "git_sentinel_ref_666" ]]; then
     die 4 "Git sentinel restoration failed. Got '${GIT_REST}'"
   fi

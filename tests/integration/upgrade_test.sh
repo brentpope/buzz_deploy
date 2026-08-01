@@ -63,8 +63,7 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   run_test_minio_client "${NATIVE_PLATFORM}" "${NET_NAME}" "${MINIO_SEED}" ro "${MC_IMG}" \
     "${TEST_WORKDIR}/deploy/compose/.env" minio-restore "${DISPOSABLE_PROJECT}"
   rm -rf -- "${MINIO_SEED}"
-  docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --network none \
-    -v "${GIT_VOL}:/target/volume:rw" "${FS_IMG}" sh -c \
+  run_test_filesystem_container "${NATIVE_PLATFORM}" "${DISPOSABLE_PROJECT}" "${GIT_VOL}" rw "${FS_IMG}" sh -c \
     "mkdir -p /target/volume/upgrade.git && printf '%s\n' upgrade_git_A > /target/volume/upgrade.git/sentinel"
 
   log_info "3. Modifying target repository lock B to point to non-existent image digest..."
@@ -173,7 +172,7 @@ EOF
     "${TEST_WORKDIR}/deploy/compose/.env" minio-backup "${DISPOSABLE_PROJECT}"
   [[ "$(tr -d '\r\n' < "${MINIO_VERIFY}/upgrade-sentinel.txt")" == "upgrade_minio_A" ]] || die 4 "MinIO A sentinel restore failed."
   rm -rf -- "${MINIO_VERIFY}"
-  GIT_VALUE="$(docker run --rm --platform "${NATIVE_PLATFORM}" --read-only --security-opt no-new-privileges:true --cap-drop ALL --network none -v "${GIT_VOL}:/target/volume:ro" "${FS_IMG}" cat /target/volume/upgrade.git/sentinel | tr -d '\r\n')"
+  GIT_VALUE="$(run_test_filesystem_container "${NATIVE_PLATFORM}" "${DISPOSABLE_PROJECT}" "${GIT_VOL}" ro "${FS_IMG}" cat /target/volume/upgrade.git/sentinel | tr -d '\r\n')"
   [[ "${GIT_VALUE}" == "upgrade_git_A" ]] || die 4 "Git A sentinel restore failed."
   docker compose -p "${DISPOSABLE_PROJECT}" restart redis
   REDIS_VALUE="$(docker compose -p "${DISPOSABLE_PROJECT}" exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli GET upgrade_redis' | tr -d '\r\n')"

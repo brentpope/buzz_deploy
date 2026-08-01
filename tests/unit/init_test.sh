@@ -74,7 +74,10 @@ assert_status 2 bash -c "cd ${FAKE_REPO} && REPO_ROOT=${FAKE_REPO} ./buzz-deploy
 # 5. Public TLS mode without --accept-public-exposure must fail (exit code 4)
 FAKE_REPO2="${TEST_TMPDIR}/repo2"
 cp -r "${FAKE_REPO}" "${FAKE_REPO2}"
-rm -f "${FAKE_REPO2}/deploy/compose/.env" "${FAKE_REPO2}/.buzz-deploy/"* 2>/dev/null || true
+rm -f -- "${FAKE_REPO2}/deploy/compose/.env"
+rm -rf -- "${FAKE_REPO2}/.buzz-deploy"
+mkdir -p "${FAKE_REPO2}/.buzz-deploy"
+chmod 0700 "${FAKE_REPO2}/.buzz-deploy"
 
 assert_status 4 bash -c "cd ${FAKE_REPO2} && REPO_ROOT=${FAKE_REPO2} ./buzz-deploy init --non-interactive --mode public-tls --owner-pubkey ${VALID_PUBKEY} --domain buzz.example.com"
 

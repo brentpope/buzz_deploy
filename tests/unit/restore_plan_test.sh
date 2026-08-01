@@ -43,6 +43,42 @@ for secret_name in ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "BUZZ_S3_SECRET_KEY")
     assert secret_name not in serialized
 EOF
 
+ARCHIVE_EVIDENCE="${TEST_TMPDIR}/archive-evidence.json"
+python3 - "${LOCAL_PLAN}" "${ARCHIVE_EVIDENCE}" <<'EOF'
+import json, sys
+with open(sys.argv[1]) as source:
+    plan = json.load(source)
+evidence = {
+    "protocol": "buzz-deploy-backup/v2",
+    "project_name": plan["project_name"],
+    "exposure_mode": plan["exposure_mode"],
+    "deployment_id": plan["expected_deployment_id"],
+    "source_lock_sha256": plan["expected_lock_sha256"],
+    "stores": plan["store_parameters"],
+    "components": [],
+    "staging_dir": "/immutable/test-stage",
+}
+evidence["stores"]["minio"]["bucket"] = "attacker-selected-bucket"
+with open(sys.argv[2], "w") as output:
+    json.dump(evidence, output)
+EOF
+
+if python3 "${FAKE_REPO}/lib/buzz-deploy/restore_plan.py" validate-compatibility \
+  --plan "${LOCAL_PLAN}" \
+  --archive-evidence "${ARCHIVE_EVIDENCE}" \
+  --current-config "${FAKE_REPO}/deploy/compose/.env" >/dev/null 2>&1; then
+  echo "FAIL: Archive store parameters incompatible with the local RestorePlan were accepted" >&2
+  exit 1
+fi
+
+python3 - "${FAKE_REPO}/lib/buzz-deploy/restore.sh" <<'EOF'
+import sys
+source = open(sys.argv[1], encoding="utf-8").read()
+barrier = source.split('log_info "Archive preflight validation passed completely.', 1)[0]
+if barrier.count('validate_restore_compose_config ') < 2:
+    raise SystemExit("FAIL: Restore does not render both archive evidence and local target Compose before mutation")
+EOF
+
 if python3 "${FAKE_REPO}/lib/buzz-deploy/restore_plan.py" build \
   --project buzz-prod --mode attacker-mode \
   --config "${FAKE_REPO}/deploy/compose/.env" \

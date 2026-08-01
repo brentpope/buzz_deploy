@@ -36,12 +36,18 @@ print(runtime)
 EOF
 }
 
-resolve_compose_config_json() {
+resolve_managed_resource_name() {
   local mode="$1"
-  local env_file="${2:-${REPO_ROOT}/deploy/compose/.env}"
+  local env_file="$2"
+  local resource_kind="$3"
+  local resource_key="$4"
 
   if ! command -v docker >/dev/null 2>&1; then
     die 3 "Docker executable not found on host."
+  fi
+
+  if [[ "${resource_kind}" != "volumes" && "${resource_kind}" != "networks" ]]; then
+    die 4 "Unsupported Compose resource kind '${resource_kind}'."
   fi
 
   build_compose_args "${mode}" "${env_file}"
@@ -49,8 +55,7 @@ resolve_compose_config_json() {
   local platform
   platform="$(get_docker_platform)"
 
-  local json_out
-  json_out="$(env -i \
+  env -i \
     PATH="${PATH}" \
     HOME="${HOME:-}" \
     USER="${USER:-}" \
@@ -62,9 +67,16 @@ resolve_compose_config_json() {
     DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
     DOCKER_DEFAULT_PLATFORM="${platform}" \
     BUZZ_DOCKER_PLATFORM="${platform}" \
-    docker compose "${COMPOSE_CMD_ARGS[@]}" config --format json 2>/dev/null)" || die 4 "Failed to render Docker Compose configuration."
-
-  printf "%s" "${json_out}"
+    docker compose "${COMPOSE_CMD_ARGS[@]}" config --format json 2>/dev/null \
+    | python3 -c '
+import json, sys
+kind, key = sys.argv[1:]
+config = json.load(sys.stdin)
+resources = config.get(kind, {})
+if key not in resources or not resources[key].get("name"):
+    raise SystemExit(1)
+print(resources[key]["name"])
+' "${resource_kind}" "${resource_key}"
 }
 
 resolve_managed_volume_name() {
@@ -72,21 +84,7 @@ resolve_managed_volume_name() {
   local env_file="$2"
   local vol_key="$3"
 
-  local config_json
-  config_json="$(resolve_compose_config_json "${mode}" "${env_file}")"
-
-  python3 - "${config_json}" "${vol_key}" << 'EOF'
-import json, sys
-config = json.loads(sys.argv[1])
-vol_key = sys.argv[2]
-vols = config.get("volumes", {})
-if vol_key not in vols:
-    sys.exit(1)
-name = vols[vol_key].get("name")
-if not name:
-    sys.exit(1)
-print(name)
-EOF
+  resolve_managed_resource_name "${mode}" "${env_file}" volumes "${vol_key}"
 }
 
 resolve_managed_network_name() {
@@ -94,21 +92,7 @@ resolve_managed_network_name() {
   local env_file="$2"
   local net_key="$3"
 
-  local config_json
-  config_json="$(resolve_compose_config_json "${mode}" "${env_file}")"
-
-  python3 - "${config_json}" "${net_key}" << 'EOF'
-import json, sys
-config = json.loads(sys.argv[1])
-net_key = sys.argv[2]
-nets = config.get("networks", {})
-if net_key not in nets:
-    sys.exit(1)
-name = nets[net_key].get("name")
-if not name:
-    sys.exit(1)
-print(name)
-EOF
+  resolve_managed_resource_name "${mode}" "${env_file}" networks "${net_key}"
 }
 
 inspect_managed_volume() {
@@ -247,76 +231,84 @@ run_minio_utility() {
 
   validate_staging_mount_path "${host_dir}"
 
-  parse_env_file "${env_file}"
-  validate_env_map
-  ensure_state_dir
-  local credential_dir
-  credential_dir="$(mktemp -d "${STATE_DIR}/tmp/minio-credentials.XXXXXX")"
-  chmod 0700 "${credential_dir}"
-  local credential_file="${credential_dir}/minio"
-  local old_umask
-  old_umask="$(umask)"
-  umask 077
-  printf '%s\n%s\n%s\n' \
-    "${PARSED_ENV[BUZZ_S3_ACCESS_KEY]}" \
-    "${PARSED_ENV[BUZZ_S3_SECRET_KEY]}" \
-    "${PARSED_ENV[BUZZ_S3_BUCKET]}" > "${credential_file}"
-  chmod 0400 "${credential_file}"
-  umask "${old_umask}"
+  (
+    parse_env_file "${env_file}"
+    validate_env_map
+    ensure_state_dir
+    local credential_dir=""
+    local credential_file=""
 
-  local platform
-  platform="$(get_docker_platform)"
-  local host_uid host_gid
-  host_uid="$(id -u)"
-  host_gid="$(id -g)"
-  local entrypoint="${REPO_ROOT}/lib/buzz-deploy/utility_entrypoint.sh"
-  local run_status=0
-  local staging_mount_mode="rw"
-  [[ "${operation}" == "minio-restore" ]] && staging_mount_mode="ro"
+    cleanup_minio_credentials() {
+      local original_status=$?
+      local cleanup_status=0
+      trap - EXIT INT TERM
+      if [[ -n "${credential_file}" && -e "${credential_file}" ]]; then
+        rm -f -- "${credential_file}" || cleanup_status=1
+      fi
+      if [[ -n "${credential_dir}" && -d "${credential_dir}" ]]; then
+        rmdir -- "${credential_dir}" || cleanup_status=1
+      fi
+      if [[ ${cleanup_status} -ne 0 ]]; then
+        log_err "Credential cleanup failed for MinIO utility transaction."
+      fi
+      if [[ ${original_status} -ne 0 ]]; then
+        exit "${original_status}"
+      fi
+      exit "${cleanup_status}"
+    }
+    trap cleanup_minio_credentials EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
-  env -i \
-    PATH="${PATH}" \
-    HOME="${HOME:-}" \
-    USER="${USER:-}" \
-    TMPDIR="${TMPDIR:-/tmp}" \
-    TERM="${TERM:-xterm}" \
-    DOCKER_HOST="${DOCKER_HOST:-}" \
-    DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
-    DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
-    DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
-    DOCKER_DEFAULT_PLATFORM="${platform}" \
-    BUZZ_DOCKER_PLATFORM="${platform}" \
-    docker run --rm \
-      --entrypoint /bin/sh \
-      --platform "${platform}" \
-      --user "${host_uid}:${host_gid}" \
-      --read-only \
-      --security-opt no-new-privileges:true \
-      --cap-drop ALL \
-      --tmpfs "/mc-config:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=${host_uid},gid=${host_gid}" \
-      --network "${physical_net_name}" \
-      --label "com.docker.compose.project=${PROJECT_NAME}" \
-      --label "com.buzz.utility.operation=${operation}" \
-      -v "${host_dir}:/staging:${staging_mount_mode}" \
-      -v "${credential_file}:/run/buzz-credentials/minio:ro" \
-      -v "${entrypoint}:/opt/buzz/utility-entrypoint.sh:ro" \
-      "${util_image}" \
-      /opt/buzz/utility-entrypoint.sh "${operation}" || run_status=$?
+    credential_dir="$(mktemp -d "${STATE_DIR}/tmp/minio-credentials.XXXXXX")"
+    chmod 0700 "${credential_dir}"
+    credential_file="${credential_dir}/minio"
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
+    printf '%s\n%s\n%s\n' \
+      "${PARSED_ENV[BUZZ_S3_ACCESS_KEY]}" \
+      "${PARSED_ENV[BUZZ_S3_SECRET_KEY]}" \
+      "${PARSED_ENV[BUZZ_S3_BUCKET]}" > "${credential_file}"
+    chmod 0400 "${credential_file}"
+    umask "${old_umask}"
 
-  local cleanup_status=0
-  if ! rm -f -- "${credential_file}"; then
-    cleanup_status=1
-  fi
-  if ! rmdir -- "${credential_dir}"; then
-    cleanup_status=1
-  fi
-  if [[ ${cleanup_status} -ne 0 ]]; then
-    log_err "Credential cleanup failed for MinIO utility transaction."
-    if [[ ${run_status} -eq 0 ]]; then
-      return "${cleanup_status}"
-    fi
-  fi
-  if [[ ${run_status} -ne 0 ]]; then
-    return "${run_status}"
-  fi
+    local platform
+    platform="$(get_docker_platform)"
+    local host_uid host_gid
+    host_uid="$(id -u)"
+    host_gid="$(id -g)"
+    local entrypoint="${REPO_ROOT}/lib/buzz-deploy/utility_entrypoint.sh"
+    local staging_mount_mode="rw"
+    [[ "${operation}" == "minio-restore" ]] && staging_mount_mode="ro"
+
+    env -i \
+      PATH="${PATH}" \
+      HOME="${HOME:-}" \
+      USER="${USER:-}" \
+      TMPDIR="${TMPDIR:-/tmp}" \
+      TERM="${TERM:-xterm}" \
+      DOCKER_HOST="${DOCKER_HOST:-}" \
+      DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
+      DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
+      DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+      DOCKER_DEFAULT_PLATFORM="${platform}" \
+      BUZZ_DOCKER_PLATFORM="${platform}" \
+      docker run --rm \
+        --entrypoint /bin/sh \
+        --platform "${platform}" \
+        --user "${host_uid}:${host_gid}" \
+        --read-only \
+        --security-opt no-new-privileges:true \
+        --cap-drop ALL \
+        --tmpfs "/mc-config:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=${host_uid},gid=${host_gid}" \
+        --network "${physical_net_name}" \
+        --label "com.docker.compose.project=${PROJECT_NAME}" \
+        --label "com.buzz.utility.operation=${operation}" \
+        -v "${host_dir}:/staging:${staging_mount_mode}" \
+        -v "${credential_file}:/run/buzz-credentials/minio:ro" \
+        -v "${entrypoint}:/opt/buzz/utility-entrypoint.sh:ro" \
+        "${util_image}" \
+        /opt/buzz/utility-entrypoint.sh "${operation}"
+  )
 }

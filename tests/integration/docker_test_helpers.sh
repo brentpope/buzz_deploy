@@ -191,6 +191,32 @@ run_test_minio_client() {
   return "${cleanup_status}"
 }
 
+run_test_filesystem_container() {
+  local platform="$1"
+  local project_name="$2"
+  local volume_id="$3"
+  local mount_mode="$4"
+  local image="$5"
+  shift 5
+
+  assert_disposable_project_name "${project_name}" || return 1
+  if [[ "${mount_mode}" != "ro" && "${mount_mode}" != "rw" ]]; then
+    echo "FAIL: Invalid test filesystem mount mode '${mount_mode}'." >&2
+    return 1
+  fi
+
+  docker run --rm \
+    --platform "${platform}" \
+    --read-only \
+    --security-opt no-new-privileges:true \
+    --cap-drop ALL \
+    --network none \
+    --label "com.docker.compose.project=${project_name}" \
+    --label "com.buzz.test.disposable=true" \
+    -v "${volume_id}:/target/volume:${mount_mode}" \
+    "${image}" "$@"
+}
+
 cleanup_disposable_docker_project() {
   local project_name="$1"
   local project_workdir="$2"

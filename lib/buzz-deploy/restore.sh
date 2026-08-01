@@ -11,6 +11,26 @@ source "${SCRIPT_DIR}/compose.sh"
 # shellcheck source=lib/buzz-deploy/utility_runner.sh
 source "${SCRIPT_DIR}/utility_runner.sh"
 
+validate_restore_compose_config() {
+  local mode="$1"
+  local env_file="$2"
+  local description="$3"
+  parse_env_file "${env_file}"
+  validate_env_map
+  build_compose_args "${mode}" "${env_file}"
+  local platform
+  platform="$(get_docker_platform)"
+  if ! env -i \
+    PATH="${PATH}" HOME="${HOME:-}" USER="${USER:-}" TMPDIR="${TMPDIR:-/tmp}" TERM="${TERM:-xterm}" \
+    DOCKER_HOST="${DOCKER_HOST:-}" DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
+    DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
+    DOCKER_DEFAULT_PLATFORM="${platform}" BUZZ_DOCKER_PLATFORM="${platform}" \
+    docker compose "${COMPOSE_CMD_ARGS[@]}" config --quiet; then
+    return 1
+  fi
+  log_info "Validated ${description} Compose render."
+}
+
 run_restore() {
   local archive_path=""
   local confirm_project=""
@@ -130,46 +150,25 @@ run_restore() {
 
   # Re-run the shell configuration contract on staged input, then render that
   # exact staged configuration. Both are read-only Docker preflight operations.
-  parse_env_file "${RESTORE_TMPDIR}/payload/config.env"
-  validate_env_map
-  build_compose_args "${restore_mode}" "${RESTORE_TMPDIR}/payload/config.env"
-  local platform
-  platform="$(get_docker_platform)"
-  if ! env -i \
-    PATH="${PATH}" HOME="${HOME:-}" USER="${USER:-}" TMPDIR="${TMPDIR:-/tmp}" TERM="${TERM:-xterm}" \
-    DOCKER_HOST="${DOCKER_HOST:-}" DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
-    DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" \
-    DOCKER_DEFAULT_PLATFORM="${platform}" BUZZ_DOCKER_PLATFORM="${platform}" \
-    docker compose "${COMPOSE_CMD_ARGS[@]}" config --quiet; then
+  if ! validate_restore_compose_config "${restore_mode}" "${RESTORE_TMPDIR}/payload/config.env" "archive evidence"; then
     cleanup_preflight_stage || die 4 "Restore stage cleanup failed after Compose rejection."
     die 4 "Staged Compose configuration is invalid. No Docker resources were modified."
   fi
 
-  if ! python3 - "${RESTORE_PLAN_FILE}" "${archive_evidence_file}" <<'EOF'
-import json, sys
-with open(sys.argv[1]) as source:
-    local_plan = json.load(source)
-with open(sys.argv[2]) as source:
-    archive = json.load(source)
-if archive["project_name"] != local_plan["project_name"]:
-    raise SystemExit("project mismatch")
-if archive["exposure_mode"] != local_plan["exposure_mode"]:
-    raise SystemExit("mode mismatch")
-if archive["deployment_id"] != local_plan["expected_deployment_id"]:
-    raise SystemExit("deployment mismatch")
-if archive["source_lock_sha256"] != local_plan["expected_lock_sha256"]:
-    raise SystemExit("lock mismatch")
-EOF
-  then
+  if ! python3 "${SCRIPT_DIR}/restore_plan.py" validate-compatibility \
+    --plan "${RESTORE_PLAN_FILE}" \
+    --archive-evidence "${archive_evidence_file}" \
+    --current-config "${current_env}"; then
     cleanup_preflight_stage || die 4 "Restore stage cleanup failed after plan mismatch."
     die 4 "Archive evidence is incompatible with the local restore plan. No Docker resources were modified."
   fi
 
   # The staged archive configuration is compatibility evidence, never the
-  # selected local target configuration.
-  parse_env_file "${current_env}"
-  validate_env_map
-  build_compose_args "${restore_mode}" "${current_env}"
+  # selected local target configuration. Render the actual local target too.
+  if ! validate_restore_compose_config "${restore_mode}" "${current_env}" "local target"; then
+    cleanup_preflight_stage || die 4 "Restore stage cleanup failed after local Compose rejection."
+    die 4 "Local target Compose configuration is invalid. No Docker resources were modified."
+  fi
 
   log_info "Archive preflight validation passed completely. Beginning deployment mutation..."
 

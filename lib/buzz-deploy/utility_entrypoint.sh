@@ -79,11 +79,27 @@ case "${operation}" in
       exit 64
     fi
     export MC_CONFIG_DIR=/mc-config
-    mc alias set myminio http://minio:9000 "${access_key}" "${secret_key}" >/dev/null
+    umask 077
+    {
+      printf '%s\n' '{'
+      printf '%s\n' '  "version": "10",'
+      printf '%s\n' '  "aliases": {'
+      printf '%s\n' '    "myminio": {'
+      printf '%s\n' '      "url": "http://minio:9000",'
+      printf '      "accessKey": "%s",\n' "${access_key}"
+      printf '      "secretKey": "%s",\n' "${secret_key}"
+      printf '%s\n' '      "api": "S3v4",'
+      printf '%s\n' '      "path": "auto"'
+      printf '%s\n' '    }'
+      printf '%s\n' '  }'
+      printf '%s\n' '}'
+    } > "${MC_CONFIG_DIR}/config.json"
+    access_key=
+    secret_key=
     if [ "${operation}" = "minio-backup" ]; then
-      mc mirror "myminio/${bucket}" /staging/
+      exec mc mirror "myminio/${bucket}" /staging/
     else
-      mc mirror /staging/ "myminio/${bucket}"
+      exec mc mirror /staging/ "myminio/${bucket}"
     fi
     ;;
   *)

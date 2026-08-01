@@ -121,8 +121,11 @@ def build_plan(args):
         "services_to_quiesce": services,
         "volumes_to_recreate": [f"{args.project}_{key}" for key in volume_keys],
         "store_parameters": {
-            "postgresql": {"db": config["POSTGRES_DB"], "user": config["POSTGRES_USER"], "major_version": 17},
-            "redis": {"major_version": 7},
+            "postgresql": {
+                "db": config["POSTGRES_DB"], "user": config["POSTGRES_USER"],
+                "major_version": 17, "dump_kind": "custom",
+            },
+            "redis": {"major_version": 7, "format": "rdb"},
             "minio": {"bucket": config["BUZZ_S3_BUCKET"], "volume_format_version": 1},
             "git": {"volume_format_version": 1},
         },
@@ -130,6 +133,42 @@ def build_plan(args):
     if args.mode == "public-tls":
         plan["store_parameters"]["caddy"] = {"volume_format_version": 1}
     write_plan(args.output, plan)
+
+
+def validate_compatibility(args):
+    plan_bytes = load_regular_file(args.plan, "Immutable local RestorePlan", {0o400})
+    evidence_bytes = load_regular_file(args.archive_evidence, "Archive evidence", {0o600, 0o400, 0o644})
+    config_bytes = load_regular_file(args.current_config, "Current local deployment configuration", {0o600, 0o400})
+    plan = parse_json_strict(plan_bytes.decode("utf-8"))
+    evidence = parse_json_strict(evidence_bytes.decode("utf-8"))
+
+    expected_plan_keys = {
+        "schema", "project_name", "exposure_mode", "public_exposure_consent",
+        "expected_deployment_id", "expected_lock_sha256", "config_sha256",
+        "services_to_quiesce", "volumes_to_recreate", "store_parameters",
+    }
+    if set(plan) != expected_plan_keys or plan.get("schema") != PLAN_SCHEMA:
+        raise ValueError("Local RestorePlan schema is invalid")
+    expected_evidence_keys = {
+        "protocol", "project_name", "exposure_mode", "deployment_id",
+        "source_lock_sha256", "stores", "components", "staging_dir",
+    }
+    if set(evidence) != expected_evidence_keys:
+        raise ValueError("Archive evidence schema is invalid")
+    if evidence["protocol"] != "buzz-deploy-backup/v2":
+        raise ValueError("Archive evidence protocol is invalid")
+    comparisons = {
+        "project_name": "project_name",
+        "exposure_mode": "exposure_mode",
+        "deployment_id": "expected_deployment_id",
+        "source_lock_sha256": "expected_lock_sha256",
+        "stores": "store_parameters",
+    }
+    for evidence_key, plan_key in comparisons.items():
+        if evidence[evidence_key] != plan[plan_key]:
+            raise ValueError(f"Archive {evidence_key} is incompatible with the local RestorePlan")
+    if hashlib.sha256(config_bytes).hexdigest() != plan["config_sha256"]:
+        raise ValueError("Local deployment configuration changed after RestorePlan creation")
 
 
 def main():
@@ -143,11 +182,17 @@ def main():
     build.add_argument("--expected-lock", required=True)
     build.add_argument("--output", required=True)
     build.add_argument("--allow-public-exposure", action="store_true")
+    compatibility = subparsers.add_parser("validate-compatibility")
+    compatibility.add_argument("--plan", required=True)
+    compatibility.add_argument("--archive-evidence", required=True)
+    compatibility.add_argument("--current-config", required=True)
     args = parser.parse_args()
 
     try:
         if args.command == "build":
             build_plan(args)
+        elif args.command == "validate-compatibility":
+            validate_compatibility(args)
     except Exception as error:
         sys.stderr.write(f"RESTORE_PLAN_ERROR: {error}\n")
         return 1
