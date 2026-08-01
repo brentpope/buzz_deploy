@@ -25,7 +25,7 @@ A trusted Docker operator can inspect any tenant's internal runtime environment 
 4. **Immutable Digests**: Production images must be referenced by OCI sha256 digests.
 5. **Restrictive File Modes**: Secret-bearing `.env` and `.buzz-deploy/` files are written atomically with mode `0600`.
 6. **No Secret Leaks**: Scripts and test suites must redact secrets from logs and standard output.
-7. **No Git/Image/Backup Leaks**: The wrapper never commits secrets to Git, embeds them in container images, or includes them in unencrypted backup paths. Backups are plaintext archives that must be stored encrypted off-host.
+7. **Recovery-Key and Backup Boundary**: The generated owner recovery key is excluded from backup payloads. Backup archives intentionally contain runtime configuration, service credentials, and data; they are plaintext and must be encrypted before off-host storage.
 
 ## Residual Risks
 
