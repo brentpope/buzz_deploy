@@ -25,6 +25,13 @@ VALID_PUBKEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 # Set up mock docker for remaining static tests
 setup_mock_docker
 
+# Backups are deployment snapshots and must refuse an untracked installation.
+assert_status 4 bash -c "cd ${FAKE_REPO} && ./buzz-deploy backup create --output ${OUT_DIR}"
+(
+  cd "${FAKE_REPO}"
+  ./buzz-deploy up
+)
+
 # 3. Relative path output destination must be refused (exit code 2)
 assert_status 2 bash -c "cd ${FAKE_REPO} && ./buzz-deploy backup create --output relative/backups"
 

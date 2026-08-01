@@ -149,6 +149,11 @@ if [[ "${1:-}" == "compose" ]]; then
   if [[ "${args}" == *"config --quiet"* && -f "$(dirname "$0")/fail-config-quiet" ]]; then
     exit 42
   fi
+  if [[ "${args}" == *"up -d --wait"* && -f "$(dirname "$0")/fail-up-wait-once" ]]; then
+    rm -f "$(dirname "$0")/fail-up-wait-once"
+    printf 'docker compose %s [forced-failure]\n' "${args}" >> "$(dirname "$0")/mutations"
+    exit 42
+  fi
   if [[ "${args}" == *"config --format json"* ]]; then
     cat <<'JSON'
 {

@@ -19,6 +19,7 @@ mkdir -p "${LOCAL_BACKUPS}" "${PUBLIC_BACKUPS}"
 (
   cd "${FAKE_REPO}"
   ./buzz-deploy init --non-interactive --mode local --owner-pubkey "${VALID_PUBKEY}"
+  ./buzz-deploy up
   ./buzz-deploy backup create --output "${LOCAL_BACKUPS}"
 )
 LOCAL_ARCHIVE="$(find "${LOCAL_BACKUPS}" -maxdepth 1 -name 'buzz-backup-*.tar.gz' -print -quit)"

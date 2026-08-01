@@ -43,7 +43,7 @@ assert_contains "${out}" "Target upstream commit: c9aa55505c544c608ff71648bbfd21
 # 4. Test upgrade apply without --backup-dir fails with exit code 2
 assert_status 2 bash -c "cd ${FAKE_REPO} && ./buzz-deploy upgrade apply"
 
-# 5. Test upgrade apply with --backup-dir succeeds and updates active lock atomically
+# 5. Applying an identical lock is a no-op and preserves the active lock.
 (
   cd "${FAKE_REPO}"
   ./buzz-deploy upgrade apply --backup-dir "${OUT_DIR}"
@@ -56,6 +56,54 @@ fi
 
 MODE="$(stat -c "%a" "${ACTIVE_LOCK}" 2>/dev/null || stat -f "%Lp" "${ACTIVE_LOCK}")"
 assert_equals "600" "${MODE}" "Active lock file mode must be 0600"
+
+# 6. A failed target B must produce and recover from an archive bound to active
+# A, not the mutable repository target B.
+ACTIVE_A_COPY="${TEST_TMPDIR}/active-a.json"
+cp "${ACTIVE_LOCK}" "${ACTIVE_A_COPY}"
+ACTIVE_A_SHA="$(sha256sum "${ACTIVE_A_COPY}" | awk '{print $1}')"
+
+python3 - "${FAKE_REPO}/deploy/upstream.lock.json" <<'EOF'
+import json, sys
+path = sys.argv[1]
+with open(path) as source:
+    lock = json.load(source)
+lock["upstream"]["commit"] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+with open(path, "w") as output:
+    json.dump(lock, output, indent=2)
+    output.write("\n")
+EOF
+
+touch "${TEST_TMPDIR}/bin/fail-up-wait-once"
+assert_status 4 bash -c "cd ${FAKE_REPO} && ./buzz-deploy upgrade apply --backup-dir ${OUT_DIR}"
+
+FAILED_ARCHIVE="$(find "${OUT_DIR}" -maxdepth 1 -name 'buzz-backup-*.tar.gz' -print -quit)"
+if [[ -z "${FAILED_ARCHIVE}" ]]; then
+  echo "FAIL: Failed B upgrade did not preserve its pre-upgrade archive" >&2
+  exit 1
+fi
+
+ARCHIVE_LOCK_SHA="$(python3 - "${FAILED_ARCHIVE}" <<'EOF'
+import hashlib, sys, tarfile
+with tarfile.open(sys.argv[1], "r:*") as archive:
+    source = archive.extractfile("metadata/source-lock.json")
+    assert source is not None
+    print(hashlib.sha256(source.read()).hexdigest())
+EOF
+)"
+assert_equals "${ACTIVE_A_SHA}" "${ARCHIVE_LOCK_SHA}" "Failed B archive must be bound to active A"
+
+JOURNAL="${FAKE_REPO}/.buzz-deploy/upgrade-in-progress.json"
+JOURNAL_PHASE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["phase"])' "${JOURNAL}")"
+assert_equals "RECOVERED_ACTIVE" "${JOURNAL_PHASE}" "Failed B must record successful A recovery"
+
+# The recovery archive must validate and restore while repository target B is
+# still checked out; successful restore clears ambiguity and keeps A active.
+(
+  cd "${FAKE_REPO}"
+  ./buzz-deploy restore "${FAILED_ARCHIVE}" --confirm-project buzz-prod
+)
+cmp "${ACTIVE_A_COPY}" "${ACTIVE_LOCK}"
 
 teardown_test_env
 

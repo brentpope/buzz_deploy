@@ -20,6 +20,7 @@ setup_mock_docker
 (
   cd "${FAKE_REPO}"
   ./buzz-deploy init --non-interactive --mode local --owner-pubkey "${VALID_PUBKEY}"
+  ./buzz-deploy up
   ./buzz-deploy backup create --output "${OUT_DIR}"
 )
 

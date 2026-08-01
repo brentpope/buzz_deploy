@@ -185,3 +185,50 @@ bash tests/unit/backup_test.sh
 Result: all exited 0. The restore transaction now records `PRE_MUTATION`,
 `MUTATION`, `RECOVERY`, and `COMPLETE`; incomplete post-barrier exits preserve a
 `RECOVERY_REQUIRED` journal and staging data.
+
+### Active-A backup/failed-B recovery red
+
+Command: `bash tests/unit/upgrade_test.sh`
+
+Result: exit 1 after the forced B readiness failure. The pre-upgrade archive
+contained the mutable repository B lock hash instead of immutable active A:
+
+```text
+FAIL: Failed B archive must be bound to active A
+Expected: c5ca8decf011533c5db2ea0839ca225f3878f7717966dfee405be22082f91d92
+Actual:   16546f8fbe60615b4e5cd523ba1b3db54bf3d85517b0729e41edc23f96c8a287
+```
+
+Command: `bash tests/unit/backup_test.sh`
+
+Result: exit 1. A generic backup of an initialized but never-activated
+installation exited 0 when the new safety contract requires exit 4:
+
+```text
+FAIL: ... backup create ... exited with status 0, expected 4
+```
+
+### Active-A backup/failed-B recovery green
+
+Commands:
+
+```text
+bash tests/unit/backup_test.sh
+bash tests/unit/upgrade_test.sh
+```
+
+Result: both exited 0. Generic backup refused the missing active lock; after
+activation it created and verified an archive. The forced B readiness failure
+created an archive whose embedded lock hash exactly matched snapshotted A,
+restarted A, recorded `RECOVERED_ACTIVE`, restored the A archive while B
+remained checked out, and left `active-lock.json` byte-identical to A.
+
+Compatibility commands:
+
+```text
+bash tests/unit/restore_preflight_test.sh
+bash tests/unit/restore_test.sh
+bash tests/unit/archive_protocol_test.sh
+```
+
+Result: all exited 0.
