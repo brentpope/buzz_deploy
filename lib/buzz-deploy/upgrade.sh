@@ -164,40 +164,79 @@ EOF
     return 0
   fi
 
+  # Freeze active A before any backup code can consult mutable repository B.
+  ensure_state_dir
+  local upgrade_timestamp
+  upgrade_timestamp="$(date +%s%N)"
+  local transaction_dir="${STATE_DIR}/tmp/upgrade-${upgrade_timestamp}"
+  local active_snapshot="${transaction_dir}/active-A-lock.json"
+  mkdir -p "${transaction_dir}"
+  chmod 0700 "${transaction_dir}"
+  cp "${active_lock}" "${active_snapshot}"
+  chmod 0400 "${active_snapshot}"
+  if ! python3 "${SCRIPT_DIR}/archive_protocol.py" validate-lock --lock-file "${active_snapshot}" >/dev/null; then
+    die 4 "Active A lock snapshot failed exact schema validation."
+  fi
+
+  local active_hash repo_hash
+  active_hash="$(sha256sum "${active_snapshot}" | awk '{print $1}')"
+  repo_hash="$(sha256sum "${repo_lock}" | awk '{print $1}')"
+
   # Step 1: Mandatory pre-upgrade backup AND verification
   log_info "Step 1/5: Executing mandatory pre-upgrade backup of active deployment..."
-  run_backup_create --output "${backup_dir}"
+  run_backup_create --output "${backup_dir}" --active-lock-snapshot "${active_snapshot}"
 
-  local created_archive
-  created_archive="$(ls -1t "${backup_dir}"/buzz-backup-*.tar.gz 2>/dev/null | head -n 1)"
+  local created_archive="${CREATED_BACKUP_ARCHIVE:-}"
   if [[ -z "${created_archive}" || ! -f "${created_archive}" ]]; then
     die 4 "Pre-upgrade backup creation failed: no archive file produced"
   fi
 
   log_info "Verifying pre-upgrade backup archive..."
-  if ! run_backup_verify "${created_archive}"; then
+  if ! run_backup_verify "${created_archive}" --expected-lock "${active_snapshot}"; then
     die 4 "Pre-upgrade backup verification failed. Upgrade aborted."
   fi
 
-  # Calculate lock hashes
-  local active_hash repo_hash
-  active_hash="$(sha256sum "${active_lock}" | awk '{print $1}')"
-  repo_hash="$(sha256sum "${repo_lock}" | awk '{print $1}')"
-
   # Step 2: Write upgrade journal
   log_info "Step 2/5: Creating upgrade journal..."
-  local journal_content
-  journal_content=$(cat <<EOF
-{
-  "phase": "PRE_UPGRADE",
-  "active_lock_sha256": "${active_hash}",
-  "target_lock_sha256": "${repo_hash}",
-  "backup_archive": "${created_archive}",
-  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  write_upgrade_journal() {
+    local phase="$1"
+    local failure_reason="${2:-}"
+    local journal_content
+    journal_content="$(python3 - "${phase}" "${active_hash}" "${repo_hash}" "${created_archive}" "${active_snapshot}" "${failure_reason}" <<'EOF'
+import datetime, json, sys
+record = {
+    "schema": "buzz-deploy-upgrade-transaction/v1",
+    "phase": sys.argv[1],
+    "active_deployment_id": "sha256:" + sys.argv[2],
+    "target_deployment_id": "sha256:" + sys.argv[3],
+    "backup_archive": sys.argv[4],
+    "active_lock_snapshot": sys.argv[5],
+    "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
+if sys.argv[6]:
+    record["failure_reason"] = sys.argv[6]
+print(json.dumps(record, sort_keys=True))
 EOF
-)
-  atomic_write "${journal_file}" "${journal_content}"
+)" || return 1
+    atomic_write "${journal_file}" "${journal_content}"
+  }
+  write_upgrade_journal "PRE_UPGRADE" || die 4 "Failed to create upgrade journal."
+
+  recover_active_a() {
+    local reason="$1"
+    write_upgrade_journal "RECOVERING_ACTIVE" "${reason}" || die 4 "Failed to record active A recovery state."
+    activate_runtime_lock_override "${active_snapshot}" "${transaction_dir}"
+    local env_file="${REPO_ROOT}/deploy/compose/.env"
+    parse_env_file "${env_file}"
+    validate_env_map
+    build_compose_args "${PARSED_ENV[EXPOSURE_MODE]:-local}" "${env_file}"
+    if ! run_docker_compose up -d --wait; then
+      write_upgrade_journal "RECOVERY_FAILED" "${reason}" || log_err "CRITICAL: Could not record failed A recovery."
+      die 4 "Target B failed and active A could not be restarted. Journal and A backup were preserved."
+    fi
+    write_upgrade_journal "RECOVERED_ACTIVE" "${reason}" || die 4 "Active A restarted but recovery state could not be recorded."
+    log_err "Target B failed; immutable active A was restarted. The upgrade journal remains until the A archive is restored or the failure is resolved."
+  }
 
   # Step 3: Pull target images
   log_info "Step 3/5: Pulling locked container image digests for target..."
@@ -207,6 +246,7 @@ EOF
   build_compose_args "${PARSED_ENV[EXPOSURE_MODE]:-local}"
 
   if ! run_docker_compose pull; then
+    recover_active_a "target image pull failed"
     die 4 "Upgrade failed: docker compose pull returned non-zero exit status."
   fi
 
@@ -216,7 +256,8 @@ EOF
     log_err "Upgrade failed: target container readiness check did not pass."
     log_err "Active lock remains unchanged. Upgrade journal ${journal_file} preserved."
     log_err "To recover, perform a guarded restore using your pre-upgrade backup: ${created_archive}"
-    die 4 "Target readiness check failed during upgrade. Deployment state is indeterminate."
+    recover_active_a "target readiness failed"
+    die 4 "Target readiness check failed during upgrade; active A was restarted."
   fi
 
   # Step 5: Atomic active lock transition upon complete readiness success
@@ -224,7 +265,8 @@ EOF
   local new_lock_content
   new_lock_content="$(cat "${repo_lock}")"
   atomic_write "${active_lock}" "${new_lock_content}"
-  rm -f "${journal_file}"
+  rm -f -- "${journal_file}"
+  rm -rf -- "${transaction_dir}"
 
   log_info "Upgrade applied successfully. Active deployment lock updated."
   release_op_lock

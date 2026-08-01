@@ -625,6 +625,9 @@ def main():
     create_parser.add_argument("--staging-dir", required=True, help="Directory containing staged payload & metadata")
     create_parser.add_argument("--output-archive", required=True, help="Path to destination archive file")
 
+    lock_parser = subparsers.add_parser("validate-lock")
+    lock_parser.add_argument("--lock-file", required=True, help="Path to immutable lock file")
+
     args = parser.parse_args()
 
     try:
@@ -642,6 +645,12 @@ def main():
         elif args.command == "create":
             create_archive_from_staging(args.staging_dir, args.output_archive)
             print("CREATE_SUCCESS")
+            sys.exit(0)
+        elif args.command == "validate-lock":
+            with open(args.lock_file, "rb") as lock_source:
+                lock_bytes = lock_source.read()
+            validate_lock_schema(parse_json_strict(lock_bytes.decode("utf-8")))
+            print("LOCK_VALIDATION_SUCCESS")
             sys.exit(0)
     except Exception as e:
         sys.stderr.write(f"ARCHIVE_PROTOCOL_ERROR: {e}\n")

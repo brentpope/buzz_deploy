@@ -12,7 +12,7 @@ source "${SCRIPT_DIR}/compose.sh"
 
 get_utility_image_digest() {
   local utility_key="$1"
-  local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
+  local lock_file="${UTILITY_LOCK_FILE_OVERRIDE:-${REPO_ROOT}/deploy/upstream.lock.json}"
 
   if [[ ! -f "${lock_file}" ]]; then
     die 4 "Lock file missing: ${lock_file}"

@@ -3,6 +3,59 @@
 
 set -euo pipefail
 
+_BUZZ_INTERNAL_RUNTIME_OVERRIDE=""
+_BUZZ_INTERNAL_CADDY_RUNTIME_OVERRIDE=""
+
+activate_runtime_lock_override() {
+  local lock_file="$1"
+  local transaction_dir="$2"
+  if [[ ! -f "${lock_file}" || -L "${lock_file}" ]]; then
+    die 4 "Runtime lock override must be a regular file: ${lock_file}"
+  fi
+  if [[ ! -d "${transaction_dir}" || -L "${transaction_dir}" ]]; then
+    die 4 "Runtime override transaction directory is invalid: ${transaction_dir}"
+  fi
+  if ! python3 "${REPO_ROOT}/lib/buzz-deploy/archive_protocol.py" validate-lock --lock-file "${lock_file}" >/dev/null; then
+    die 4 "Runtime lock override schema is invalid: ${lock_file}"
+  fi
+
+  local override_file="${transaction_dir}/compose.active-images.json"
+  local caddy_override_file="${transaction_dir}/compose.active-caddy-image.json"
+  if [[ -e "${override_file}" || -L "${override_file}" || -e "${caddy_override_file}" || -L "${caddy_override_file}" ]]; then
+    die 4 "Runtime override output already exists in ${transaction_dir}"
+  fi
+  python3 - "${lock_file}" "${override_file}" "${caddy_override_file}" <<'EOF'
+import json, os, sys
+with open(sys.argv[1]) as source:
+    lock = json.load(source)
+document = {
+    "services": {
+        service: {"image": details["runtime"]}
+        for service, details in lock["images"].items()
+        if service != "caddy"
+    }
+}
+descriptor = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+with os.fdopen(descriptor, "w") as output:
+    json.dump(document, output, sort_keys=True)
+    output.write("\n")
+caddy_document = {"services": {"caddy": {"image": lock["images"]["caddy"]["runtime"]}}}
+descriptor = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+with os.fdopen(descriptor, "w") as output:
+    json.dump(caddy_document, output, sort_keys=True)
+    output.write("\n")
+EOF
+  _BUZZ_INTERNAL_RUNTIME_OVERRIDE="${override_file}"
+  _BUZZ_INTERNAL_CADDY_RUNTIME_OVERRIDE="${caddy_override_file}"
+  UTILITY_LOCK_FILE_OVERRIDE="${lock_file}"
+}
+
+clear_runtime_lock_override() {
+  _BUZZ_INTERNAL_RUNTIME_OVERRIDE=""
+  _BUZZ_INTERNAL_CADDY_RUNTIME_OVERRIDE=""
+  UTILITY_LOCK_FILE_OVERRIDE=""
+}
+
 # Project name (fixed to buzz-prod in production; overridable ONLY in test mode)
 if [[ "${BUZZ_TEST_MODE:-0}" == "1" && -n "${BUZZ_PROJECT_NAME:-}" ]]; then
   PROJECT_NAME="${BUZZ_PROJECT_NAME}"
@@ -40,8 +93,12 @@ build_compose_args() {
     "-p" "${PROJECT_NAME}"
     "--env-file" "${env_file}"
     "-f" "${base_compose}"
-    "-f" "${images_override}"
   )
+  if [[ -n "${_BUZZ_INTERNAL_RUNTIME_OVERRIDE}" ]]; then
+    COMPOSE_CMD_ARGS+=("-f" "${_BUZZ_INTERNAL_RUNTIME_OVERRIDE}")
+  else
+    COMPOSE_CMD_ARGS+=("-f" "${images_override}")
+  fi
 
   if [[ "${mode}" == "local" ]]; then
     if [[ ! -f "${local_override}" ]]; then
@@ -52,7 +109,12 @@ build_compose_args() {
     if [[ ! -f "${caddy_override}" ]]; then
       die 2 "Caddy override missing: ${caddy_override}"
     fi
-    COMPOSE_CMD_ARGS+=("-f" "${caddy_override}" "-f" "${caddy_images_override}")
+    COMPOSE_CMD_ARGS+=("-f" "${caddy_override}")
+    if [[ -n "${_BUZZ_INTERNAL_RUNTIME_OVERRIDE}" ]]; then
+      COMPOSE_CMD_ARGS+=("-f" "${_BUZZ_INTERNAL_CADDY_RUNTIME_OVERRIDE}")
+    else
+      COMPOSE_CMD_ARGS+=("-f" "${caddy_images_override}")
+    fi
   else
     die 2 "Invalid exposure mode '${mode}'"
   fi

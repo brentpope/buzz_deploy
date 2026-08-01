@@ -34,12 +34,18 @@ run_backup() {
 
 run_backup_create() {
   local output_dir=""
+  local supplied_active_lock=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --output)
         [[ $# -lt 2 ]] && die 2 "--output requires a path argument"
         output_dir="$2"
+        shift 2
+        ;;
+      --active-lock-snapshot)
+        [[ $# -lt 2 ]] && die 2 "--active-lock-snapshot requires a path argument"
+        supplied_active_lock="$2"
         shift 2
         ;;
       *)
@@ -98,6 +104,26 @@ run_backup_create() {
 
   acquire_op_lock
   verify_provenance_and_locks
+
+  local backup_lock_file
+  if [[ -n "${supplied_active_lock}" ]]; then
+    backup_lock_file="${supplied_active_lock}"
+  else
+    backup_lock_file="${STATE_DIR}/active-lock.json"
+  fi
+  if [[ ! -f "${backup_lock_file}" || -L "${backup_lock_file}" ]]; then
+    die 4 "A regular immutable active deployment lock is required for backup: ${backup_lock_file}"
+  fi
+  if ! python3 "${SCRIPT_DIR}/archive_protocol.py" validate-lock --lock-file "${backup_lock_file}" >/dev/null; then
+    die 4 "Active deployment lock is invalid: ${backup_lock_file}"
+  fi
+  if [[ -z "${supplied_active_lock}" ]] && ! cmp -s "${backup_lock_file}" "${REPO_ROOT}/deploy/upstream.lock.json"; then
+    die 4 "Active deployment lock diverges from the repository lock; generic backup refused."
+  fi
+
+  # Utility images used during the snapshot are selected from the same
+  # immutable deployment identity as the archive provenance.
+  UTILITY_LOCK_FILE_OVERRIDE="${backup_lock_file}"
 
   local env_file="${REPO_ROOT}/deploy/compose/.env"
   if [[ ! -f "${env_file}" ]]; then
@@ -159,7 +185,7 @@ run_backup_create() {
   trap cleanup_backup_trap EXIT
 
   # Copy current lock to metadata/source-lock.json
-  cp "${REPO_ROOT}/deploy/upstream.lock.json" "${stage_dir}/metadata/source-lock.json"
+  cp "${backup_lock_file}" "${stage_dir}/metadata/source-lock.json"
   chmod 0600 "${stage_dir}/metadata/source-lock.json"
 
   # Copy config.env
@@ -309,10 +335,10 @@ EOF
 
   # Compute source lock sha256
   local lock_sha
-  lock_sha="$(sha256sum "${REPO_ROOT}/deploy/upstream.lock.json" | awk '{print $1}')"
+  lock_sha="$(sha256sum "${backup_lock_file}" | awk '{print $1}')"
 
   local current_commit
-  current_commit="$(python3 - "${REPO_ROOT}/deploy/upstream.lock.json" << 'EOF'
+  current_commit="$(python3 - "${backup_lock_file}" << 'EOF'
 import json, sys
 with open(sys.argv[1]) as f:
     d = json.load(f)
@@ -416,7 +442,7 @@ EOF
 
   # Verify the staged archive BEFORE final publication rename
   log_info "Verifying staged backup archive before publication..."
-  if ! run_backup_verify "${tmp_tar}"; then
+  if ! run_backup_verify "${tmp_tar}" --expected-lock "${backup_lock_file}"; then
     die 4 "Staged backup verification failed. Archive will not be published."
   fi
 
@@ -424,6 +450,7 @@ EOF
   chmod 0600 "${target_archive}"
 
   log_info "Backup created successfully at ${target_archive} (mode 0600)"
+  CREATED_BACKUP_ARCHIVE="${target_archive}"
 
   trap - EXIT
   cleanup_backup_trap
@@ -441,6 +468,20 @@ run_backup_verify() {
   fi
 
   local archive_path="$1"
+  shift
+  local expected_lock=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --expected-lock)
+        [[ $# -lt 2 ]] && die 2 "--expected-lock requires a path argument"
+        expected_lock="$2"
+        shift 2
+        ;;
+      *)
+        die 2 "Unknown backup verify option: $1"
+        ;;
+    esac
+  done
   if [[ ! -f "${archive_path}" ]]; then
     die 2 "Backup archive file not found: ${archive_path}"
   fi
@@ -465,33 +506,25 @@ run_backup_verify() {
   }
   trap cleanup_verify RETURN
 
-  local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
+  if [[ -z "${expected_lock}" ]]; then
+    expected_lock="${STATE_DIR}/active-lock.json"
+  fi
+  if [[ ! -f "${expected_lock}" || -L "${expected_lock}" ]]; then
+    die 4 "Backup verification requires an explicit trusted active lock: ${expected_lock}"
+  fi
 
-  # Extract project & mode from manifest in archive to pass to archive_protocol.py validator
-  local proj mode
-  proj="$(python3 - "${archive_path}" << 'EOF'
-import tarfile, json, sys
-with tarfile.open(sys.argv[1], "r:*") as t:
-    m = t.extractfile("manifest.json")
-    d = json.load(m)
-    print(d.get("project_name", ""))
-EOF
-)"
-  mode="$(python3 - "${archive_path}" << 'EOF'
-import tarfile, json, sys
-with tarfile.open(sys.argv[1], "r:*") as t:
-    m = t.extractfile("manifest.json")
-    d = json.load(m)
-    print(d.get("exposure_mode", ""))
-EOF
-)"
+  local env_file="${REPO_ROOT}/deploy/compose/.env"
+  parse_env_file "${env_file}"
+  validate_env_map
+  local mode="${PARSED_ENV[EXPOSURE_MODE]}"
+  local proj="${PROJECT_NAME:-buzz-prod}"
 
   if ! python3 "${SCRIPT_DIR}/archive_protocol.py" validate \
     --archive "${archive_path}" \
     --staging-dir "${VERIFY_TMPDIR}" \
-    --expected-project "${proj:-${PROJECT_NAME:-buzz-prod}}" \
-    --expected-mode "${mode:-local}" \
-    --lock-file "${lock_file}"; then
+    --expected-project "${proj}" \
+    --expected-mode "${mode}" \
+    --lock-file "${expected_lock}"; then
     die 4 "Backup verification failed for ${archive_path}"
   fi
 

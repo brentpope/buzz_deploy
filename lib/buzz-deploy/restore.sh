@@ -91,7 +91,10 @@ run_restore() {
     fi
   }
 
-  local lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
+  local lock_file="${STATE_DIR}/active-lock.json"
+  if [[ ! -f "${lock_file}" ]]; then
+    lock_file="${REPO_ROOT}/deploy/upstream.lock.json"
+  fi
   cp "${lock_file}" "${expected_lock_snapshot}"
   chmod 0400 "${expected_lock_snapshot}"
 
@@ -111,6 +114,7 @@ run_restore() {
     cleanup_preflight_stage || die 4 "Restore plan cleanup failed after local plan rejection."
     die 4 "Local restore plan validation failed. No Docker resources were modified."
   fi
+  activate_runtime_lock_override "${expected_lock_snapshot}" "${RESTORE_TMPDIR}"
 
   # FULL PREFLIGHT BARRIER - NO CONTAINER / VOLUME / ENV / STATE MUTATION UNTIL SUCCESS
   if ! python3 "${SCRIPT_DIR}/archive_protocol.py" validate \
@@ -356,6 +360,9 @@ EOF
 
   write_restore_journal "COMPLETE" || die 4 "Failed to record completed restore state."
   mv -f "${journal_file}" "${STATE_DIR}/last-restore.json"
+  if [[ -f "${STATE_DIR}/upgrade-in-progress.json" ]]; then
+    rm -f -- "${STATE_DIR}/upgrade-in-progress.json"
+  fi
   restore_complete=1
   cleanup_preflight_stage || die 4 "Restore completed but transaction staging cleanup failed."
   trap - EXIT
