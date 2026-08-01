@@ -266,3 +266,29 @@ bash tests/unit/upgrade_test.sh
 
 Result: all exited 0 with the expanded exact utility capability schema and
 fixed filesystem/MinIO operations.
+
+### Central stable-deployment guard red
+
+Command: `bash tests/unit/lifecycle_test.sh`
+
+Result: exit 1 at the first missing-lock table entry:
+
+```text
+FAIL: ... ./buzz-deploy restart ... exited with status 0, expected 4
+```
+
+The complete table also covers migrate and member add/remove under missing,
+divergent/corrupt, restore-journal, and upgrade-journal states, followed by a
+healthy-state reachability check.
+
+### Central stable-deployment guard green
+
+Command: `bash tests/unit/lifecycle_test.sh`
+
+Result: exit 0. Restart, migrate, member add, and member remove were all refused
+with an empty Docker mutation log for every unsafe state. Each command reached
+its mocked Docker operation in healthy state.
+
+```text
+PASS: Lifecycle unit tests passed.
+```
