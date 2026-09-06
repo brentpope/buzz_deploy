@@ -1,0 +1,2 @@
+# Wizard implementation plan
+Add a resumable Python terminal flow around the existing init/reconfigure/doctor/up commands. Preserve vendored upstream bundle and existing noninteractive CLI. Store only nonsecret answers; validate owner, ports, domain; review before mutation; require separate public exposure and launch consent. Test real subprocess-native configuration in disposable copies plus mocked Docker boundaries. Do not provision a real public instance or request client private keys.

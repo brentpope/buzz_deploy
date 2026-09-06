@@ -9,3 +9,6 @@ deploy/compose/.env
 *.rdb
 tmp/
 scratch/
+
+__pycache__/
+*.pyc
