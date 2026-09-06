@@ -51,6 +51,8 @@ for test_script in "${SCRIPT_DIR}"/tests/unit/*_test.sh; do
   fi
 done
 
+python3 "${SCRIPT_DIR}/tests/unit/wizard_test.py"
+
 # 5. Doctor static check
 echo "--> Running Doctor Static Preflight..."
 "${SCRIPT_DIR}/buzz-deploy" doctor --static

@@ -14,13 +14,13 @@
 ## System Requirements
 
 - **Supported OS**: Ubuntu 24.04 LTS / Debian 12+ (`amd64` and `arm64`).
-- **Prerequisites**: Bash (>= 4.4), `openssl`, Docker Engine (>= 24.0), Docker Compose plugin (>= 2.24.4).
+- **Prerequisites**: Bash (>= 4.4), Python 3.10+, `openssl`, Docker Engine (>= 24.0), Docker Compose plugin (>= 2.24.4).
 
 ## Quick Start
 
 ```bash
 # Onboard interactively
-./buzz-deploy init
+./buzz-deploy setup
 
 # Run static preflight check
 ./buzz-deploy doctor --static
@@ -41,3 +41,5 @@
 ## License
 
 `buzz_deploy` is licensed under the [Apache-2.0 License](LICENSE).
+
+The guided setup saves nonsecret progress, supports back/quit/resume, shows a final review, delegates to native init/reconfigure and doctor, and starts containers only after explicit consent. `setup --status` reports configuration readiness; it does not replace live health or an owner-client connection test. See docs/onboarding.md.
